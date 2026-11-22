@@ -30,12 +30,16 @@ async function ensureOffscreen() {
 }
 
 function callOffscreen(op, args) {
+  if (op === 'openConsole') {
+    return Promise.resolve(chrome.tabs.create({ url: chrome.runtime.getURL('console.html') }))
+      .then(function () { return { opened: true }; });
+  }
   return new Promise(function (resolve, reject) {
     ensureOffscreen().then(function () {
       chrome.runtime.sendMessage({ __acSyncOffscreen: true, op: op, args: args || {} }, function (response) {
         var lastError = chrome.runtime.lastError;
         if (lastError) {
-          reject(new Error(lastError.message || String(lastError)));
+          reject(new Error('offscreen 文件宿主未响应: ' + (lastError.message || String(lastError))));
           return;
         }
         if (response && response.__error) {

@@ -222,7 +222,7 @@ chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
   var fn = OPS[msg.op];
   if (!fn) {
     sendResponse({ __error: '未知操作: ' + String(msg.op) });
-    return false;
+    return true;
   }
 
   Promise.resolve()

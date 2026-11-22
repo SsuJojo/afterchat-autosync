@@ -186,6 +186,8 @@ for label, path, needles in (
      ("chrome.offscreen.createDocument", "__acSyncOffscreen", "callOffscreen")),
     ("offscreen holds handle", EXT_OFFSCREEN_JS,
      ("acSyncExtDb", "getRoot", "createWritable", "listChats")),
+    ("offscreen router keeps channel open", EXT_OFFSCREEN_JS,
+      ("sendResponse({ __error:", "return true;")),
     ("page bridge API", EXT_PAGE_BRIDGE, ("__AC_SYNC_EXT_CALL__", "__acSyncExtReq")),
     ("content bridge relay", EXT_CONTENT_BRIDGE, ("chrome.runtime.sendMessage", "__acSyncExtRootChanged")),
 ):
