@@ -51,7 +51,17 @@
 
   async function acSyncExtCall(op, args = {}) {
     if (typeof window.__AC_SYNC_EXT_CALL__ !== 'function') throw new Error('扩展桥不可用');
-    return window.__AC_SYNC_EXT_CALL__(op, args);
+    try {
+      return await window.__AC_SYNC_EXT_CALL__(op, args);
+    } catch (e) {
+      const msg = String(e && e.message || e);
+      if (!/getDirectoryHandle|getFileHandle|removeEntry|not allowed by the user agent/i.test(msg)) throw e;
+      window.dispatchEvent(new MessageEvent('message', {
+        source: window,
+        data: { __acSyncExtRootChanged: true }
+      }));
+      throw new Error('目录权限已刷新，请点「立即同步」重试');
+    }
   }
 
   async function acSyncExtReadyHandle() {
