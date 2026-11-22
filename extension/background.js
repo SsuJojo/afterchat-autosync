@@ -30,6 +30,8 @@ async function ensureOffscreen() {
   return creatingOffscreen;
 }
 
+var lastOffscreenError = null;
+
 function callOffscreen(op, args) {
   if (op === 'openConsole') {
     return Promise.resolve(chrome.tabs.create({ url: chrome.runtime.getURL('console.html') }))
@@ -40,13 +42,16 @@ function callOffscreen(op, args) {
       chrome.runtime.sendMessage({ __acSyncOffscreen: true, op: op, args: args || {} }, function (response) {
         var lastError = chrome.runtime.lastError;
         if (lastError) {
-          reject(new Error('offscreen 文件宿主未响应: ' + (lastError.message || String(lastError))));
+          lastOffscreenError = lastError.message || String(lastError);
+          reject(new Error('offscreen 文件宿主未响应: ' + lastOffscreenError));
           return;
         }
         if (response && response.__error) {
-          reject(new Error(String(response.__error)));
+          lastOffscreenError = String(response.__error);
+          reject(new Error(lastOffscreenError));
           return;
         }
+        lastOffscreenError = null;
         resolve(response === undefined ? { ok: true } : response);
       });
     }).catch(reject);
@@ -55,6 +60,13 @@ function callOffscreen(op, args) {
 
 chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
   if (!msg || msg.__acSyncExt !== true) return false;
+  if (msg.op === '__diagnostics') {
+    sendResponse({
+      extension: chrome.runtime.getManifest().version,
+      offscreenError: lastOffscreenError
+    });
+    return true;
+  }
   callOffscreen(msg.op, msg.args).then(
     function (value) { sendResponse(value); },
     function (e) { sendResponse({ __error: String((e && e.message) || e) }); }

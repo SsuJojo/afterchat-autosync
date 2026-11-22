@@ -54,6 +54,14 @@
     return window.__AC_SYNC_EXT_CALL__(op, args);
   }
 
+  async function acSyncExtReadyHandle() {
+    const permission = await acSyncExtCall('queryPermission');
+    if (permission !== 'granted') {
+      try { await acSyncExtCall('requestPermission'); } catch (e) { /* 手势不可用 */ }
+    }
+    return acSyncRefreshExtRoot();
+  }
+
   // 等 content script 注入桥（最多 1.5s），油猴环境直接返回 false
   const acSyncExtReady = new Promise((resolve) => {
     const started = Date.now();
@@ -206,7 +214,7 @@
   async function acSyncGetHandle() {
     await acSyncExtReady;
     if (acSyncExtensionMode) {
-      if (!acSyncExtRoot) await acSyncRefreshExtRoot();
+      if (!acSyncExtRoot) await acSyncExtReadyHandle();
       return acSyncExtRoot;
     }
     const db = await acSyncOpenDb();
