@@ -183,7 +183,7 @@ if os.path.isfile(EXT_MANIFEST):
 
 for label, path, needles in (
     ("background routes to offscreen", EXT_BACKGROUND,
-     ("chrome.offscreen.createDocument", "__acSyncOffscreen", "callOffscreen")),
+      ("chrome.offscreen.createDocument", "documentUrls", "__acSyncOffscreen", "callOffscreen")),
     ("offscreen holds handle", EXT_OFFSCREEN_JS,
      ("acSyncExtDb", "getRoot", "createWritable", "listChats")),
     ("offscreen router keeps channel open", EXT_OFFSCREEN_JS,

@@ -13,8 +13,9 @@ async function ensureOffscreen() {
   if (chrome.runtime.getContexts) {
     var contexts = await chrome.runtime.getContexts({
       contextTypes: ['OFFSCREEN_DOCUMENT'],
+      documentUrls: [offscreenUrl],
     });
-    if (contexts.some(function (context) { return context.documentUrl === offscreenUrl; })) return;
+    if (contexts.length) return;
   }
   if (creatingOffscreen) return creatingOffscreen;
   creatingOffscreen = chrome.offscreen.createDocument({
