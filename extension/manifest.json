@@ -3,7 +3,7 @@
   "name": "AfterChat AutoSync Console",
   "version": "1.24.2",
   "description": "一次选择同步目录，供全部 AfterChat 站点共用，并提供已同步聊天控制台。",
-  "permissions": ["storage", "scripting"],
+  "permissions": ["storage", "scripting", "offscreen"],
   "host_permissions": [
     "https://chatgpt.com/*",
     "https://claude.ai/*",

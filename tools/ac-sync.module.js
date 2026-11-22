@@ -257,8 +257,9 @@
     };
   }
 
-  function acSyncNormalizeIndex(raw, platformId) {
+  function acSyncNormalizeIndex(raw, platformId, version = AC_SYNC_INDEX_VERSION) {
     const idx = acSyncNewIndex(platformId);
+    idx.v = version;
     if (!raw || typeof raw !== 'object') return idx;
     if (raw.exportedConversations && typeof raw.exportedConversations === 'object') {
       idx.exportedConversations = raw.exportedConversations;
@@ -281,7 +282,10 @@
       const fh = await platformDir.getFileHandle(AC_SYNC_INDEX_NAME, { create: false });
       const file = await fh.getFile();
       const obj = JSON.parse(await file.text());
-      if (obj && obj.v === AC_SYNC_INDEX_VERSION) return acSyncNormalizeIndex(obj, platformId);
+      if (obj && typeof obj === 'object') {
+        const version = Number(obj.v);
+        return acSyncNormalizeIndex(obj, platformId, Number.isFinite(version) ? version : 0);
+      }
     } catch (e) { /* 不存在或损坏 → 重建（列表重拉自然补齐） */ }
     return acSyncNewIndex(platformId);
   }

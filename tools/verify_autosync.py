@@ -21,6 +21,8 @@ BUILD_EXT = os.path.join(TOOLS, "build_extension.py")
 EXT_DIR = os.path.join(BASE, "extension")
 EXT_MANIFEST = os.path.join(EXT_DIR, "manifest.json")
 EXT_BACKGROUND = os.path.join(EXT_DIR, "background.js")
+EXT_OFFSCREEN = os.path.join(EXT_DIR, "offscreen.html")
+EXT_OFFSCREEN_JS = os.path.join(EXT_DIR, "offscreen.js")
 EXT_PAGE_BRIDGE = os.path.join(EXT_DIR, "page-bridge.js")
 EXT_CONTENT_BRIDGE = os.path.join(EXT_DIR, "content-bridge.js")
 EXT_BUNDLE = os.path.join(EXT_DIR, "patched.user.js")
@@ -146,6 +148,8 @@ if os.path.isfile(BUILD_EXT):
 for label, path in (
     ("manifest", EXT_MANIFEST),
     ("background", EXT_BACKGROUND),
+    ("offscreen document", EXT_OFFSCREEN),
+    ("offscreen file host", EXT_OFFSCREEN_JS),
     ("page bridge", EXT_PAGE_BRIDGE),
     ("content bridge", EXT_CONTENT_BRIDGE),
     ("console", EXT_CONSOLE),
@@ -157,6 +161,7 @@ if os.path.isfile(EXT_MANIFEST):
     try:
         m = json.loads(mf)
         check("extension: MV3", m.get("manifest_version") == 3)
+        check("extension: offscreen permission", "offscreen" in m.get("permissions", []))
         try:
             release = json.loads(text(VERSION_FILE) or "{}").get("release")
         except Exception:
@@ -177,7 +182,10 @@ if os.path.isfile(EXT_MANIFEST):
         check("extension: manifest parses", False, str(e))
 
 for label, path, needles in (
-    ("background holds handle", EXT_BACKGROUND, ("acSyncExtDb", "getRoot", "createWritable", "listChats")),
+    ("background routes to offscreen", EXT_BACKGROUND,
+     ("chrome.offscreen.createDocument", "__acSyncOffscreen", "callOffscreen")),
+    ("offscreen holds handle", EXT_OFFSCREEN_JS,
+     ("acSyncExtDb", "getRoot", "createWritable", "listChats")),
     ("page bridge API", EXT_PAGE_BRIDGE, ("__AC_SYNC_EXT_CALL__", "__acSyncExtReq")),
     ("content bridge relay", EXT_CONTENT_BRIDGE, ("chrome.runtime.sendMessage", "__acSyncExtRootChanged")),
 ):
