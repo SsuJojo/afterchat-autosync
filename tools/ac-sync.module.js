@@ -120,7 +120,7 @@
 
   async function acSyncRefreshExtRoot() {
     const root = await acSyncExtCall('getRoot');
-    acSyncExtRoot = root && root.name ? new AcSyncExtDirectoryHandle(root.name, []) : null;
+    acSyncExtRoot = root && root.name ? new AcSyncExtDirectoryHandle(root.name) : null;
     return acSyncExtRoot;
   }
 
