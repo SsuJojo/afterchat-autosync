@@ -52,10 +52,12 @@
   async function acSyncExtCall(op, args = {}) {
     if (typeof window.__AC_SYNC_EXT_CALL__ !== 'function') throw new Error('扩展桥不可用');
     try {
-      return await window.__AC_SYNC_EXT_CALL__(op, args);
+      const response = await window.__AC_SYNC_EXT_CALL__(op, args);
+      if (response && response.__error) throw new Error(String(response.__error));
+      return response;
     } catch (e) {
       const msg = String(e && e.message || e);
-      if (!/getDirectoryHandle|getFileHandle|removeEntry|not allowed by the user agent/i.test(msg)) throw e;
+      if (!/not iterable|not allowed by the user agent|invalid state|extension context invalidated/i.test(msg)) throw e;
       window.dispatchEvent(new MessageEvent('message', {
         source: window,
         data: { __acSyncExtRootChanged: true }
@@ -95,37 +97,49 @@
   }
 
   class AcSyncExtFileHandle {
-    constructor(name, path = []) { this.name = name; this.kind = 'file'; this.__path = path; }
+    constructor(name, parent) { this.name = name; this.kind = 'file'; this.__parent = parent; }
     async getFile() {
-      const path = this.__path, name = this.name;
-      return { name, async text() { return acSyncExtCall('getFileText', { path, name }); } };
+      const path = this.__parent.__path, name = this.name;
+      return {
+        name,
+        async text() {
+          const response = await acSyncExtCall('getFileText', { path, name });
+          return typeof response === 'string' ? response : response && response.value;
+        }
+      };
     }
     async createWritable() {
-      const token = await acSyncExtCall('createWritable', { path: this.__path, name: this.name });
+      const token = await acSyncExtCall('createWritable', { path: this.__parent.__path, name: this.name });
       return new AcSyncExtWritable(token);
     }
   }
 
   class AcSyncExtDirectoryHandle {
-    constructor(name, path = []) { this.name = name; this.kind = 'directory'; this.__path = path; }
+    constructor(name, path = [], parent = null) {
+      this.name = name;
+      this.kind = 'directory';
+      this.__path = path;
+      this.__parent = parent;
+    }
     async getDirectoryHandle(name, options = {}) {
       await acSyncExtCall('getDirectoryHandle', { path: this.__path, name, create: !!options.create });
-      return new AcSyncExtDirectoryHandle(name, [...this.__path, name]);
+      return new AcSyncExtDirectoryHandle(name, [...this.__path, name], this);
     }
     async getFileHandle(name, options = {}) {
       await acSyncExtCall('getFileHandle', { path: this.__path, name, create: !!options.create });
-      return new AcSyncExtFileHandle(name, [...this.__path, name]);
+      return new AcSyncExtFileHandle(name, this);
     }
     async removeEntry(name) { return acSyncExtCall('removeEntry', { path: this.__path, name }); }
     async *entries() {
       const items = await acSyncExtCall('entries', { path: this.__path });
       for (const it of items) {
-        const Ctor = it.kind === 'directory' ? AcSyncExtDirectoryHandle : AcSyncExtFileHandle;
-        yield [it.name, new Ctor(it.name, [...this.__path, it.name])];
+        const childPath = [...this.__path, it.name];
+        if (it.kind === 'directory') yield [it.name, new AcSyncExtDirectoryHandle(it.name, childPath, this)];
+        else yield [it.name, new AcSyncExtFileHandle(it.name, this)];
       }
     }
-    async queryPermission() { return 'granted'; }
-    async requestPermission() { return 'granted'; }
+    async queryPermission() { return acSyncExtCall('queryPermission'); }
+    async requestPermission() { return acSyncExtCall('requestPermission'); }
   }
 
   async function acSyncRefreshExtRoot() {
@@ -346,6 +360,9 @@
   // 回扫本平台旧文件，为已登记会话建立 ID → 文件名映射，并清掉同 ID 的历史版本。
   async function acSyncUpgradeExportedFiles(platformDir, index) {
     if (index.v >= 3) return;
+    index.exportedFiles = index.exportedFiles && typeof index.exportedFiles === 'object'
+      ? index.exportedFiles
+      : {};
     const mdNames = index.exportedFilenames.filter((fn) => fn.endsWith('.md'));
     const groups = new Map();
     for (const fn of mdNames) {
@@ -382,9 +399,9 @@
   function acSyncConversationIdFromUrl(url) {
     const s = String(url || '');
     const patterns = [
-      /\/c\/([a-zA-Z0-9_-]+)/,
-      /[?&](?:conversation|chat)=([a-zA-Z0-9_-]+)/,
-      /\/app\/([a-zA-Z0-9_-]+)/,
+      /\/c\/([a-zA-Z0-9_-]{8,})/,
+      /[?&](?:conversation|chat)=([a-zA-Z0-9_-]{8,})/,
+      /\/app\/([a-zA-Z0-9_-]{8,})/,
     ];
     for (const re of patterns) {
       const m = s.match(re);

@@ -1,0 +1,251 @@
+import assert from 'node:assert/strict';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const repoRoot = resolve(import.meta.dirname, '..');
+const moduleText = readFileSync(resolve(repoRoot, 'tools/ac-sync.module.js'), 'utf8');
+
+class NodeDirectoryHandle {
+  constructor(name, parentPath, root) {
+    this.name = name;
+    this.kind = 'directory';
+    this.parentPath = parentPath;
+    this.root = root;
+  }
+
+  get path() {
+    return [...this.parentPath, this.name];
+  }
+
+  async getDirectoryHandle(name, options = {}) {
+    const childPath = [...this.path, name];
+    if (!this.root.directories.has(childPath.join('/'))) {
+      if (!options.create) throw new Error(`目录不存在: ${name}`);
+      this.root.directories.add(childPath.join('/'));
+    }
+    return new NodeDirectoryHandle(name, this.path, this.root);
+  }
+
+  async getFileHandle(name, options = {}) {
+    const childPath = [...this.path, name];
+    if (!this.root.files.has(childPath.join('/'))) {
+      if (!options.create) throw new Error(`文件不存在: ${name}`);
+      this.root.files.set(childPath.join('/'), '');
+    }
+    return { name, kind: 'file', __path: childPath, __root: this.root };
+  }
+
+  async removeEntry(name) {
+    const childPath = [...this.path, name].join('/');
+    if (!this.root.files.delete(childPath) && !this.root.directories.delete(childPath)) {
+      throw new Error(`条目不存在: ${name}`);
+    }
+  }
+
+  async *entries() {
+    const prefix = this.path.length ? `${this.path.join('/')}/` : '';
+    const names = new Set();
+    for (const key of this.root.directories) {
+      if (!key.startsWith(prefix)) continue;
+      const rest = key.slice(prefix.length);
+      if (rest && !rest.includes('/')) names.add(`${rest}|directory`);
+    }
+    for (const key of this.root.files.keys()) {
+      if (!key.startsWith(prefix)) continue;
+      const rest = key.slice(prefix.length);
+      if (rest && !rest.includes('/')) names.add(`${rest}|file`);
+    }
+    for (const item of names) {
+      const [name, kind] = item.split('|');
+      yield [name, kind === 'directory'
+        ? new NodeDirectoryHandle(name, this.path, this.root)
+        : { name, kind, __path: [...this.path, name], __root: this.root }];
+    }
+  }
+}
+
+const root = {
+  name: '_sync',
+  directories: new Set(),
+  files: new Map(),
+};
+const rootHandle = new NodeDirectoryHandle('_sync', [], root);
+
+function fromSegments(segments) {
+  let dir = rootHandle;
+  for (const segment of segments) dir = new NodeDirectoryHandle(segment, dir.path, root);
+  return dir;
+}
+
+const calls = [];
+function bridge(op, args = {}) {
+  calls.push([op, args]);
+  const dir = fromSegments(args.path || []);
+  switch (op) {
+    case 'getRoot':
+      return { name: root.name };
+    case 'getDirectoryHandle':
+      return dir.getDirectoryHandle(args.name, { create: args.create });
+    case 'getFileHandle':
+      if (args.create) {
+        const key = [...args.path, args.name].join('/');
+        if (!root.files.has(key)) root.files.set(key, '');
+      } else if (!root.files.has([...args.path, args.name].join('/'))) {
+        return { __error: '文件不存在' };
+      }
+      return { ok: true };
+    case 'removeEntry':
+      return root.files.delete([...args.path, args.name].join('/')) ||
+        root.directories.delete([...args.path, args.name].join('/')) ||
+        { __error: '条目不存在' };
+    case 'entries':
+      return dir.entries();
+    case 'getFileText':
+      return root.files.get([...args.path, args.name].join('/')) ?? { __error: '文件不存在' };
+    case 'createWritable': {
+      const key = [...args.path, args.name].join('/');
+      if (!root.files.has(key)) root.files.set(key, '');
+      return key;
+    }
+    case 'write':
+      root.files.set(args.token, args.content);
+      return { ok: true };
+    case 'close':
+      return { ok: true };
+    case 'queryPermission':
+    case 'requestPermission':
+      return 'granted';
+    default:
+      throw new Error(`未知操作: ${op}`);
+  }
+}
+
+const globals = globalThis;
+globals.window = {
+  __AC_SYNC_EXT_CALL__: bridge,
+  addEventListener() {},
+  dispatchEvent() {},
+};
+globals.document = {
+  hidden: false,
+  addEventListener() {},
+};
+globals.localStorage = {
+  store: new Map(),
+  getItem(key) { return this.store.get(key) ?? null; },
+  setItem(key, value) { this.store.set(key, String(value)); },
+  removeItem(key) { this.store.delete(key); },
+};
+globals.MessageEvent = class MessageEvent {
+  constructor(type, init) {
+    this.type = type;
+    Object.assign(this, init);
+  }
+};
+globals.indexedDB = {
+  open() {
+    const request = {};
+    setTimeout(() => request.onerror?.(), 0);
+    return request;
+  }
+};
+
+const harness = `
+const parseStartInput = (value) => {
+  if (!value) return null;
+  const ms = Number(value);
+  return Number.isFinite(ms) ? ms : new Date(value).getTime();
+};
+const getConversationSortTime = () => null;
+const makeMarkdownZipFilename = () => 'unused.md';
+const PLATFORM_ADAPTERS = [];
+const CONFIG = { API_DELAY: 0 };
+const sleep = () => Promise.resolve();
+const formatLocalTime = () => '';
+const getChatTitle = () => 'title';
+const fmtStartStamp = () => '';
+const sanitizeFilename = (value) => String(value);
+let createUI = () => {};
+${moduleText.replace(/\/\/ ---- UI：[\s\S]*$/, '').replace(/const acSyncExtReady = new Promise\([\s\S]*?\n  \}\);/, 'const acSyncExtReady = Promise.resolve(true);')}
+globalThis.__AC_TEST__ = {
+  getExtensionMode: () => acSyncExtensionMode,
+  refreshRoot: () => acSyncRefreshExtRoot(),
+  acSyncGetHandle,
+  acSyncUpgradeExportedFiles,
+  acSyncReadIndex,
+  acSyncWriteIndex,
+  acSyncConversationIdFromUrl,
+  parseStartInput,
+  acSyncRunStamp,
+};
+acSyncExtensionMode = true;
+`;
+
+const harnessUrl = pathToFileURL(resolve(repoRoot, '_sync/.ac-bridge-test-harness.mjs')).href;
+writeFileSync(new URL(harnessUrl), harness, 'utf8');
+try {
+  await import(harnessUrl);
+  const test = globalThis.__AC_TEST__;
+  assert.ok(test, 'module harness did not initialize');
+  assert.equal(test.getExtensionMode(), true, 'extension mode should be active');
+  await test.refreshRoot();
+  const handle = await test.acSyncGetHandle();
+  assert.equal(handle.name, '_sync');
+  assert.deepEqual(handle.__path, []);
+
+  const grokDir = await handle.getDirectoryHandle('grokcom', { create: true });
+  assert.deepEqual(grokDir.__path, ['grokcom']);
+
+  const url = 'https://grok.com/c/84c59435-67e4-4d06-ae91-aeb0aece7c85';
+  assert.equal(
+    await (await (await grokDir.getFileHandle('probe.md', { create: true })).getFile()).text(),
+    ''
+  );
+  root.files.delete('grokcom/probe.md');
+  assert.equal(
+    test.acSyncConversationIdFromUrl(url),
+    '84c59435-67e4-4d06-ae91-aeb0aece7c85'
+  );
+  const oldName = '20261120-215251-罗小黑战记观看顺序.md';
+  const newName = '20261120-215908-罗小黑战记观看顺序.md';
+  root.directories.add('grokcom');
+  root.files.set(`grokcom/${oldName}`, `- **URL:** ${url}\nold\n`);
+  root.files.set(`grokcom/${newName}`, `- **URL:** ${url}\nnew\n`);
+
+  const index = {
+    v: 2,
+    platform: 'grokcom',
+    exportedConversations: { '84c59435-67e4-4d06-ae91-aeb0aece7c85': 1795183148572 },
+    exportOrder: [],
+    exportedFilenames: [oldName, newName],
+    exportedFiles: {},
+    pendingConversationIds: [],
+    pendingConversations: {},
+    poison: {},
+    backoffUntil: 0,
+    recent429Count: 0,
+    last429At: 0,
+  };
+
+  await test.acSyncUpgradeExportedFiles(grokDir, index);
+  assert.equal(index.v, 4);
+  assert.equal(index.exportedFiles['84c59435-67e4-4d06-ae91-aeb0aece7c85'], newName);
+  assert.equal(root.files.has(`grokcom/${oldName}`), false);
+  assert.equal(root.files.has(`grokcom/${newName}`), true);
+
+  const indexFile = await grokDir.getFileHandle('_sync_index.json');
+  assert.equal((await (await indexFile.getFile()).text()).includes('"v": 4'), true);
+  assert.equal((await (await indexFile.getFile()).text()).includes(oldName), false);
+
+  const findCall = (op, name) => calls.find(([callOp, args]) => callOp === op && args.name === name);
+  assert.ok(findCall('getDirectoryHandle', 'grokcom'));
+  assert.ok(findCall('getFileHandle', '_sync_index.json'));
+  assert.ok(findCall('removeEntry', oldName));
+  assert.equal(calls.some(([op, args]) => op === 'getDirectoryHandle' && args.name === '_sync_index.json'), false);
+
+  console.log('PASS extension bridge runtime smoke test');
+} finally {
+  rmSync(new URL(harnessUrl), { force: true });
+  process.exit(process.exitCode || 0);
+}
