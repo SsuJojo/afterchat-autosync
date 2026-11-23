@@ -60,7 +60,27 @@ async function resolveDir(path) {
   var dir = root;
   var segments = Array.isArray(path) ? path : [];
   for (var i = 0; i < segments.length; i++) {
-    dir = await dir.getDirectoryHandle(String(segments[i]), { create: false });
+    var name = String(segments[i]);
+    var isDirectory = false;
+    try {
+      var probe = await dir.getDirectoryHandle(name, { create: false });
+      dir = probe;
+      isDirectory = true;
+    } catch (e) {
+      if (!/exists, but was not an entry of requested type/i.test(errText(e))) throw e;
+    }
+    if (!isDirectory) {
+      try {
+        await dir.getFileHandle(name, { create: false });
+      } catch (e) {
+        var message = errText(e);
+        if (/exists, but was not an entry of requested type/i.test(message)) {
+          throw new Error('路径不是目录: ' + name);
+        }
+        throw e;
+      }
+      throw new Error('路径指向文件而非目录: ' + name);
+    }
   }
   return dir;
 }
