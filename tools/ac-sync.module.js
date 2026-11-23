@@ -95,7 +95,7 @@
   }
 
   class AcSyncExtFileHandle {
-    constructor(name, path) { this.name = name; this.kind = 'file'; this.__path = path; }
+    constructor(name, path = []) { this.name = name; this.kind = 'file'; this.__path = path; }
     async getFile() {
       const path = this.__path, name = this.name;
       return { name, async text() { return acSyncExtCall('getFileText', { path, name }); } };
@@ -107,7 +107,7 @@
   }
 
   class AcSyncExtDirectoryHandle {
-    constructor(name, path) { this.name = name; this.kind = 'directory'; this.__path = path; }
+    constructor(name, path = []) { this.name = name; this.kind = 'directory'; this.__path = path; }
     async getDirectoryHandle(name, options = {}) {
       await acSyncExtCall('getDirectoryHandle', { path: this.__path, name, create: !!options.create });
       return new AcSyncExtDirectoryHandle(name, [...this.__path, name]);
@@ -130,7 +130,7 @@
 
   async function acSyncRefreshExtRoot() {
     const root = await acSyncExtCall('getRoot');
-    acSyncExtRoot = root && root.name ? new AcSyncExtDirectoryHandle(root.name) : null;
+    acSyncExtRoot = root && root.name ? new AcSyncExtDirectoryHandle(root.name, []) : null;
     return acSyncExtRoot;
   }
 

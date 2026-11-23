@@ -95,6 +95,10 @@ if mod:
     check("module: rebind forces fresh picker", bool(re.search(
         r"async function acSyncChangeDirectory\(\)[\s\S]{0,200}acSyncPickDirectory", mod)))
     check("module: extension bridge fallback", "acSyncExtCall" in mod and "acSyncExtensionMode" in mod)
+    check("module: extension handle proxies have default paths",
+          "class AcSyncExtFileHandle" in mod and
+          "class AcSyncExtDirectoryHandle" in mod and
+          "constructor(name, path = [])" in mod)
     check("module: extension root refresh", "acSyncRefreshExtRoot" in mod and "__acSyncExtRootChanged" in mod)
 
 patch = text(PATCH) or ""
