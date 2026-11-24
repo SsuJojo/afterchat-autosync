@@ -186,6 +186,7 @@ globalThis.__AC_TEST__ = {
   acSyncConversationIdFromUrl,
   acSyncErrorInfo,
   acSyncParseRetryAfterMs,
+  acSyncWrapOpenAiAdapter,
   acAssets: globalThis.window.__AC_ASSETS__,
   parseStartInput,
   acSyncRunStamp,
@@ -227,6 +228,17 @@ try {
   const legacy429 = test.acSyncErrorInfo(new Error('列表API 429: Too Many Requests'));
   assert.equal(legacy429.kind, 'rate-limit');
   assert.equal(test.acSyncParseRetryAfterMs('12'), 12000);
+  const baseAdapter = {
+    id: 'openai',
+    async getAllConversations() {
+      const url = new URL('https://chatgpt.com/backend-api/conversations?offset=0');
+      return [{ id: url.searchParams.get('is_archived') || 'unset' }];
+    },
+  };
+  const wrappedAdapter = test.acSyncWrapOpenAiAdapter(baseAdapter);
+  assert.equal(wrappedAdapter.__acSyncWrapped, true);
+  assert.equal((await wrappedAdapter.getAllConversations(null, { includeArchived: true }))[0].id, 'true');
+  assert.equal((await wrappedAdapter.getAllConversations(null, {}))[0].id, 'unset');
   const refs = await test.acAssets.discoverReferences({
     mapping: {
       n1: { message: { content: { content_type: 'image_asset_pointer', image_asset_pointer: { file_id: 'file_abc123' } } } },

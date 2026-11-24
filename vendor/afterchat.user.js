@@ -6465,25 +6465,6 @@
         return h;
       },
 
-      _apiError(prefix, response) {
-        const status = Number(response?.status) || 0;
-        const error = new Error(`${prefix} ${status}: ${response?.statusText || ''}`.trim());
-        error.status = status;
-        error.retryable = status === 429 || (status >= 500 && status < 600);
-        error.needsAuth = status === 401 || status === 403;
-        error.notFound = status === 404;
-        if (status === 429) error.retryAfterMs = this._parseRetryAfterMs(response?.headers?.get?.('retry-after'));
-        return error;
-      },
-
-      _parseRetryAfterMs(value) {
-        if (!value) return null;
-        const seconds = Number(value);
-        if (Number.isFinite(seconds) && seconds >= 0) return seconds * 1000;
-        const at = Date.parse(String(value));
-        return Number.isFinite(at) ? Math.max(at - Date.now(), 0) : null;
-      },
-
       async getAllConversations(onProgress, { boundary } = {}) {
         const allChats = [];
         const limit = CONFIG.DEBUG_LIMIT || Infinity;
@@ -6496,11 +6477,11 @@
             offset: String(offset),
             limit: String(pageSize),
             order: 'updated',
-            is_archived: includeArchived ? 'true' : 'false',
+            is_archived: 'false',
             is_starred: 'false',
           });
           const r = await fetch(`/backend-api/conversations?${params}`, { headers });
-          if (!r.ok) throw this._apiError('列表API', r);
+          if (!r.ok) throw new Error(`列表API ${r.status}: ${r.statusText}`);
           const body = await r.json();
           const items = body.items || [];
           if (!items.length) break;
@@ -6520,14 +6501,13 @@
           title: (c.title || '').trim(),
           create_time: c.create_time,
           update_time: c.update_time,
-          is_archived: includeArchived,
         })).filter((c) => c.id);
       },
 
       async getConversationDetails(id) {
         const headers = await this._headers();
         const r = await fetch(`/backend-api/conversation/${encodeURIComponent(id)}`, { headers });
-        if (!r.ok) throw this._apiError('详情API', r);
+        if (!r.ok) throw new Error(`详情API ${r.status}: ${r.statusText}`);
         return r.json();
       },
 

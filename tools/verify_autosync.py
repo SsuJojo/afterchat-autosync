@@ -111,6 +111,7 @@ if mod:
     check("module: Retry-After parsing", "acSyncParseRetryAfterMs" in mod)
     check("module: ChatGPT asset sidecar", "_assets" in mod and "__AC_ASSETS__" in mod)
     check("module: archived scan field", "lastArchivedScanAt" in mod)
+    check("module: upstream-safe adapter wrapping", "acSyncWrapOpenAiAdapter" in mod)
     check("asset module: reference discovery", "discoverReferences" in assets_mod)
     check("asset module: URL redaction", "redactUrl" in assets_mod)
     check("asset module: manifest", "createManifest" in assets_mod and "applyManifest" in assets_mod)

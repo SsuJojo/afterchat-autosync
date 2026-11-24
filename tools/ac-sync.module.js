@@ -44,6 +44,58 @@
   const AC_SYNC_EXPORTED_CAP = 2000;                  // 已导出登记上限（防索引无限膨胀）
   const AC_SYNC_ARCHIVE_SCAN_INTERVAL = 24 * 60 * 60 * 1000; // ChatGPT 归档补扫：24h 一次
 
+  // 运行时包装 ChatGPT adapter：不修改上游 vendor，给 fetch 错误补结构化字段，
+  // 并让 getAllConversations 支持 includeArchived 补扫参数。
+  function acSyncWrapOpenAiAdapter(adapter) {
+    if (!adapter || adapter.id !== 'openai' || adapter.__acSyncWrapped) return adapter;
+    const wrapped = Object.create(adapter);
+    wrapped.__acSyncWrapped = true;
+    wrapped.getAllConversations = async function (onProgress, options = {}) {
+      const originalFetch = globalThis.fetch;
+      const parseRetryAfterMs = acSyncParseRetryAfterMs;
+      globalThis.fetch = async function (resource, init) {
+        let response;
+        try { response = await originalFetch.call(this, resource, init); }
+        catch (err) {
+          const info = acSyncErrorInfo(err);
+          if (info.status || info.needsAuth) {
+            Object.assign(err, { status: info.status, needsAuth: info.needsAuth, retryable: info.retryable, notFound: info.notFound });
+          }
+          throw err;
+        }
+        if (!response?.ok && String(resource || '').includes('/backend-api/')) {
+          const status = Number(response.status) || 0;
+          const error = new Error(`API ${status}: ${response.statusText || ''}`.trim());
+          error.status = status;
+          error.retryable = status === 429 || (status >= 500 && status < 600);
+          error.needsAuth = status === 401 || status === 403;
+          error.notFound = status === 404;
+          if (status === 429) error.retryAfterMs = parseRetryAfterMs(response.headers?.get?.('retry-after'));
+          throw error;
+        }
+        return response;
+      };
+      try {
+        if (!options.includeArchived) return await adapter.getAllConversations.call(this, onProgress, options);
+        const originalUrl = globalThis.URL;
+        const patchedUrl = class extends originalUrl {
+          constructor(input, base) {
+            super(input, base);
+            if (this.pathname === '/backend-api/conversations' && !this.searchParams.has('is_archived')) {
+              this.searchParams.set('is_archived', 'true');
+            }
+          }
+        };
+        globalThis.URL = patchedUrl;
+        try { return await adapter.getAllConversations.call(this, onProgress, options); }
+        finally { globalThis.URL = originalUrl; }
+      } finally {
+        globalThis.fetch = originalFetch;
+      }
+    };
+    return wrapped;
+  }
+
   // ---- 扩展桥：MV3 扩展一次选目录，29 站点复用同一个句柄 ----
   // 在扩展里 page-bridge.js 提供 __AC_SYNC_EXT_CALL__；油猴环境下没有，
   // 下面的适配层完全静默退回原生 File System Access API，两种运行方式共用同一份模块。
@@ -734,7 +786,8 @@
 
   function acSyncCurrentAdapter() {
     // 只同步“当前页面可识别且在开关名单内”的平台；其余平台到各自站点自然生效
-    return PLATFORM_ADAPTERS.find((p) => AC_SYNC_PLATFORMS.includes(p.id) && typeof p.detect === 'function' && p.detect()) || null;
+    const adapter = PLATFORM_ADAPTERS.find((p) => AC_SYNC_PLATFORMS.includes(p.id) && typeof p.detect === 'function' && p.detect()) || null;
+    return acSyncWrapOpenAiAdapter(adapter);
   }
 
   function acSyncNextDelay() {
