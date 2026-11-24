@@ -774,7 +774,7 @@ def main():
         try:
             for dirpath, dirnames, filenames in os.walk(root):
                 # _failed 目录里的文件没有有效 AfterChat 元数据，绝不摄入
-                dirnames[:] = [d for d in dirnames if d != "_failed"]
+                dirnames[:] = [d for d in dirnames if d not in ("_failed", "_assets")]
                 for fn in filenames:
                     if not fn.lower().endswith((".zip", ".json", ".md")):
                         continue

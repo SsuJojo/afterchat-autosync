@@ -15,6 +15,7 @@ args = parser.parse_args()
 BASE = os.path.abspath(args.base)
 TOOLS = os.path.join(BASE, "tools")
 MODULE = os.path.join(TOOLS, "ac-sync.module.js")
+ASSET_MODULE = os.path.join(TOOLS, "ac-assets.module.js")
 PATCH = os.path.join(TOOLS, "patch_afterchat.py")
 OUT = os.path.join(BASE, "dist", "afterchat-autosync.user.js")
 BUILD_EXT = os.path.join(TOOLS, "build_extension.py")
@@ -48,11 +49,13 @@ def text(path):
 
 
 check("module exists", os.path.isfile(MODULE))
+check("asset module exists", os.path.isfile(ASSET_MODULE))
 check("patch script exists", os.path.isfile(PATCH))
 check("converter exists", os.path.isfile(CONVERTER))
 check("README exists", os.path.isfile(README))
 
 mod = text(MODULE) or ""
+assets_mod = text(ASSET_MODULE) or ""
 if mod:
     check("module: no IIFE wrapper", not re.search(r"^\s*\(\s*function\s*\(", mod, re.M))
     check("module: no module.exports", "module.exports" not in mod)
@@ -104,6 +107,13 @@ if mod:
     check("module: extension bridge forwards __error responses",
           "if (response && response.__error)" in mod)
     check("module: extension root refresh", "acSyncRefreshExtRoot" in mod and "__acSyncExtRootChanged" in mod)
+    check("module: structured error classification", "acSyncErrorInfo" in mod and "lastErrorKind" in mod)
+    check("module: Retry-After parsing", "acSyncParseRetryAfterMs" in mod)
+    check("module: ChatGPT asset sidecar", "_assets" in mod and "__AC_ASSETS__" in mod)
+    check("module: archived scan field", "lastArchivedScanAt" in mod)
+    check("asset module: reference discovery", "discoverReferences" in assets_mod)
+    check("asset module: URL redaction", "redactUrl" in assets_mod)
+    check("asset module: manifest", "createManifest" in assets_mod and "applyManifest" in assets_mod)
 
 patch = text(PATCH) or ""
 if patch:
@@ -120,6 +130,7 @@ if cv:
     check("converter: --with-downloads", "--with-downloads" in cv)
     check("converter: --with-takeout", "--with-takeout" in cv)
     check("converter: skips _failed", "_failed" in cv)
+    check("converter: skips _assets", '"_assets"' in cv)
     check("converter: recursive walk", "os.walk" in cv)
     check("converter: --force preserved", "--force" in cv)
     check("converter: platform hint from _sync", "platform_hint" in cv and "WEB_PLATFORM_NAMES" in cv)

@@ -42,6 +42,7 @@
   const AC_SYNC_SKIP_AFTER_POISON = 24 * 60 * 60 * 1000; // 毒丸后的定时跳过窗口
   const AC_SYNC_DRAIN_BATCH_STABLE = 60;              // 常规小批量排水条数
   const AC_SYNC_EXPORTED_CAP = 2000;                  // 已导出登记上限（防索引无限膨胀）
+  const AC_SYNC_ARCHIVE_SCAN_INTERVAL = 24 * 60 * 60 * 1000; // ChatGPT 归档补扫：24h 一次
 
   // ---- 扩展桥：MV3 扩展一次选目录，29 站点复用同一个句柄 ----
   // 在扩展里 page-bridge.js 提供 __AC_SYNC_EXT_CALL__；油猴环境下没有，
@@ -286,6 +287,7 @@
       backoffUntil: 0,
       recent429Count: 0,
       last429At: 0,
+      lastArchivedScanAt: 0,
     };
   }
 
@@ -306,6 +308,7 @@
     const n = Number(raw.backoffUntil); if (Number.isFinite(n)) idx.backoffUntil = n;
     const r = Number(raw.recent429Count); if (Number.isFinite(r)) idx.recent429Count = Math.max(0, Math.floor(r));
     const l = Number(raw.last429At); if (Number.isFinite(l)) idx.last429At = l;
+    const a = Number(raw.lastArchivedScanAt); if (Number.isFinite(a)) idx.lastArchivedScanAt = a;
     return idx;
   }
 
@@ -410,11 +413,44 @@
     return '';
   }
 
-  // 限流识别：适配器把 HTTP 状态码拼进错误文本（无独立 status/Retry-After 可读），
-  // 只能按文本匹配；Retry-After 无法解析 → 退避走固定 30min
-  function acSyncIsRateLimit(text) {
-    if (!text) return false;
-    const s = String(text);
+  // 错误分类：优先读适配器附带的结构化字段，旧文本错误继续按原规则识别。
+  function acSyncParseRetryAfterMs(value) {
+    if (value === null || value === undefined || value === '') return null;
+    if (value instanceof Date) {
+      const at = value.getTime();
+      return Number.isFinite(at) ? Math.max(at - Date.now(), 0) : null;
+    }
+    const seconds = Number(value);
+    if (Number.isFinite(seconds) && seconds >= 0) return seconds * 1000;
+    const at = Date.parse(String(value));
+    if (Number.isFinite(at)) return Math.max(at - Date.now(), 0);
+    return null;
+  }
+
+  function acSyncErrorInfo(err) {
+    const message = String(err?.message || err || '');
+    const status = Number(err?.status);
+    const statusCode = Number.isFinite(status) && status > 0 ? status : null;
+    let retryAfterMs = err?.retryAfterMs === undefined ? null : Number(err.retryAfterMs);
+    if (retryAfterMs === null || !Number.isFinite(retryAfterMs) || retryAfterMs < 0) {
+      retryAfterMs = acSyncParseRetryAfterMs(err?.retryAfter);
+    }
+    const rateLimit = statusCode === 429 || (statusCode === null && (/\b429\b/.test(message) || /too many requests/i.test(message)));
+    const needsAuth = err?.needsAuth === true || statusCode === 401 || statusCode === 403 ||
+      (statusCode === null && /(?:401|403|unauthorized|forbidden|请重新登录|鉴权失败)/i.test(message));
+    const notFound = err?.notFound === true || statusCode === 404 ||
+      (statusCode === null && (/\(404\)|\b404\b/.test(message)));
+    const retryable = err?.retryable === undefined
+      ? !needsAuth && !notFound
+      : err.retryable === true;
+    const kind = rateLimit ? 'rate-limit' : needsAuth ? 'needs-auth' : notFound ? 'not-found' : retryable ? 'retryable' : 'fatal';
+    return { message, status: statusCode, retryAfterMs: Number.isFinite(retryAfterMs) && retryAfterMs >= 0 ? retryAfterMs : null, retryable, needsAuth, kind };
+  }
+
+  function acSyncIsRateLimit(err) {
+    if (!err) return false;
+    if (typeof err !== 'string' && typeof err === 'object') return acSyncErrorInfo(err).kind === 'rate-limit';
+    const s = String(err);
     return /\b429\b/.test(s) || /too many requests/i.test(s);
   }
 
@@ -479,11 +515,11 @@
     try {
       conversations = await adapter.getAllConversations(null, { boundary });
     } catch (err) {
-      const msg = String(err?.message || err);
-      if (acSyncIsRateLimit(msg)) {
+      const info = acSyncErrorInfo(err);
+      if (info.kind === 'rate-limit') {
         index.recent429Count = (index.recent429Count || 0) + 1;
         index.last429At = Date.now();
-        index.backoffUntil = Date.now() + AC_SYNC_429_BACKOFF;
+        index.backoffUntil = Date.now() + Math.min(info.retryAfterMs ?? AC_SYNC_429_BACKOFF, AC_SYNC_429_BACKOFF);
         try { await acSyncWriteIndex(platformDir, index); } catch (e) { /* 静默 */ }
       }
       throw err;
@@ -491,6 +527,10 @@
     if (!Array.isArray(conversations)) throw new Error('getAllConversations 返回异常');
 
     const now = Date.now();
+    let archivedScanDue = false;
+    if (id === 'openai' && Number(index.lastArchivedScanAt) + AC_SYNC_ARCHIVE_SCAN_INTERVAL <= now) {
+      archivedScanDue = typeof adapter.getAllConversations === 'function';
+    }
     const pendingSet = new Set(index.pendingConversationIds);
     let maxSeenTime = 0;
     let queuedCount = 0;
@@ -521,6 +561,29 @@
     }
     if (queuedCount > 0) await acSyncWriteIndex(platformDir, index);
 
+    // ---- ChatGPT 归档补扫：低频独立队列，不影响主增量锚点 ----
+    if (archivedScanDue) {
+      try {
+        const archived = await adapter.getAllConversations(null, { includeArchived: true });
+        if (Array.isArray(archived)) {
+          for (const c of archived) {
+            const cid = String(c?.id || '');
+            if (!cid || pendingSet.has(cid)) continue;
+            const poison = index.poison[cid];
+            if (poison && Number(poison.until) > now) continue;
+            const exportedT = index.exportedConversations[cid];
+            if (typeof exportedT === 'number') continue;
+            pendingSet.add(cid);
+            index.pendingConversationIds.push(cid);
+            index.pendingConversations[cid] = { title: String(c.title || 'untitled'), t: getConversationSortTime(c), attempts: 0, error: null, source: 'archived' };
+            queuedCount++;
+          }
+          index.lastArchivedScanAt = now;
+          await acSyncWriteIndex(platformDir, index);
+        }
+      } catch (e) { console.warn('[AC-Sync] 归档补扫失败:', e); }
+    }
+
     // ---- 排水阶段：小批量逐条出队，每条处理后索引落盘（崩溃续传） ----
     const failedDir = await platformDir.getDirectoryHandle('_failed', { create: true });
     const usedNames = new Set(index.exportedFilenames);
@@ -546,6 +609,8 @@
       let newFilename = '';
       let lastMsg = '';
       let was429 = false;
+      let rateLimitMs = null;
+      let lastErrorKind = null;
 
       for (let attempt = 0; attempt <= AC_SYNC_IN_ROUND_RETRIES; attempt++) {
         try {
@@ -555,6 +620,20 @@
             break;
           }
           if (data?.store) delete data.store.zeroQuery;
+          if (adapter.id === 'openai' && typeof window.__AC_ASSETS__?.discoverReferences === 'function') {
+            try {
+              const references = await window.__AC_ASSETS__.discoverReferences(data);
+              const descriptors = window.__AC_ASSETS__.buildDescriptors(references);
+              const assetsDir = await platformDir.getDirectoryHandle('_assets', { create: true });
+              const manifestName = `${cid}.manifest.json`;
+              const oldManifest = await assetsDir.getFileHandle(manifestName, { create: false })
+                .then((fh) => fh.getFile()?.text?.()).catch(() => null);
+              let manifestBase = null;
+              if (oldManifest) { try { manifestBase = JSON.parse(oldManifest); } catch (e) { /* 重建 */ } }
+              const manifest = window.__AC_ASSETS__.applyManifest(manifestBase, cid, descriptors);
+              await acSyncWriteFile(assetsDir, manifestName, JSON.stringify(manifest, null, 2));
+            } catch (e) { console.warn('[AC-Sync] 附件清单写入失败:', e); }
+          }
           const chatTitle = getChatTitle(data, snap.title || 'untitled');
           if (typeof adapter.toMarkdown !== 'function') throw new Error('适配器不支持 toMarkdown');
           const md = adapter.toMarkdown(data, chatTitle, cid);
@@ -567,8 +646,11 @@
           newFilename = filename;
           break;
         } catch (err) {
-          lastMsg = String(err?.message || err);
-          if (acSyncIsRateLimit(lastMsg)) { was429 = true; break; }  // 限流不轮内重试
+          const info = acSyncErrorInfo(err);
+          lastMsg = info.message;
+          lastErrorKind = info.kind;
+          if (info.kind === 'rate-limit') { was429 = true; rateLimitMs = info.retryAfterMs; break; }  // 限流不轮内重试
+          if (!info.retryable) break;  // 401/403/404：停止轮内重试
           if (attempt < AC_SYNC_IN_ROUND_RETRIES) {
             await sleep(AC_SYNC_RETRY_BASE * Math.pow(2, attempt) + Math.floor(Math.random() * AC_SYNC_RETRY_JITTER));
           }
@@ -589,10 +671,11 @@
         // 限流：条目留队头，本轮停止 + 平台静默 30min（不累计重试次数）
         index.recent429Count = (index.recent429Count || 0) + 1;
         index.last429At = Date.now();
-        index.backoffUntil = Date.now() + AC_SYNC_429_BACKOFF;
+        index.backoffUntil = Date.now() + Math.min(rateLimitMs ?? AC_SYNC_429_BACKOFF, AC_SYNC_429_BACKOFF);
         snap.error = lastMsg.substring(0, 300);
         index.pendingConversations[cid] = snap;
         stopFor429 = true;
+        lastErrorKind = lastErrorKind || 'rate-limit';
         await acSyncWriteIndex(platformDir, index);
       } else {
         // 普通失败：累计尝试次数，移队尾继续下一条；超限转毒丸
@@ -621,7 +704,7 @@
     const hasDebt = index.pendingConversationIds.length > 0 || stopFor429 || activePoison > 0;
     if (hasDebt) {
       const errParts = [];
-      if (stopFor429) errParts.push('站点限流(429):30min 后自动重试');
+      if (stopFor429) errParts.push('站点限流(429):限流结束后自动重试');
       if (activePoison > 0) errParts.push(`${activePoison} 条多次失败已挂起(24h 后重试)`);
       const pendingN = index.pendingConversationIds.length;
       if (pendingN > 0 && !stopFor429) errParts.push(`${pendingN} 条待重试`);
@@ -631,13 +714,13 @@
         lastError: errParts.join(' | ').substring(0, 300),
         failStreak: acSyncPlatformStat(id).failStreak + 1,
       });
-      return { exported, failed: poisonCount + (stopFor429 ? 1 : 0), pending: pendingN };
+      return { exported, failed: poisonCount + (stopFor429 ? 1 : 0), pending: pendingN, lastErrorKind: lastErrorKind || (stopFor429 ? 'rate-limit' : 'retryable') };
     }
 
     // 全部落定：锚点前移到 max(本次运行时刻, 本轮见到的最大排序时间)
     acSyncSaveAnchor(id, Math.max(runAt, maxSeenTime));
     acSyncSetPlatformStat(id, { lastRunAt: runAt, lastExported: exported, lastError: null, failStreak: 0 });
-    return { exported, failed: 0 };
+    return { exported, failed: 0, lastErrorKind: null };
   }
 
   // =============================================================
@@ -696,16 +779,20 @@
       return result;
     } catch (err) {
       console.error('[AC-Sync] 本轮同步失败:', err);
-      const adapter = acSyncCurrentAdapter();
-      if (adapter) {
-        acSyncSetPlatformStat(adapter.id, {
-          lastRunAt: Date.now(),
-          lastError: String(err?.message || err).substring(0, 300),
-          failStreak: acSyncPlatformStat(adapter.id).failStreak + 1,
-        });
+      const info = acSyncErrorInfo(err);
+      if (info.needsAuth) acSyncNeedsAuth = true;
+      const adapterId = acSyncCurrentAdapter()?.id;
+      if (!adapterId) {
+        acSyncRefreshPanel();
+        return { error: info.message, lastErrorKind: info.kind };
       }
+      acSyncSetPlatformStat(adapterId, {
+        lastRunAt: Date.now(),
+        lastError: info.message.substring(0, 300),
+        failStreak: acSyncPlatformStat(adapterId).failStreak + 1,
+      });
       acSyncRefreshPanel();
-      return { error: String(err?.message || err) };
+      return { error: info.message, lastErrorKind: info.kind };
     } finally {
       acSyncRunning = false;
     }

@@ -59,7 +59,7 @@ AfterChat 油猴脚本加了常驻同步模块：打开**任意 29 个已适配�
 
 ### 油猴脚本（兼容保留）
 
-- **安装 / 升级**：直接从 GitHub Releases 安装 `afterchat-autosync.user.js`。产物已写 `@updateURL` / `@downloadURL` 指向 latest Release；CI 每 3 小时跟随上游 AfterChat，发现新版自动构建并发 Release，Tampermonkey 通常会在之后自动升级。若要本地构建：`python tools/patch_afterchat.py` 会用 `vendor/afterchat.user.js` + `tools/ac-sync.module.js` 生成 `dist/afterchat-autosync.user.js`（在 `try { initialize(); }` 注入口前注入，同名同 namespace，可直接覆盖旧脚本槽位）。
+- **安装 / 升级**：直接从 GitHub Releases 安装 `afterchat-autosync.user.js`。产物已写 `@updateURL` / `@downloadURL` 指向 latest Release；CI 每 3 小时跟随上游 AfterChat，发现新版自动构建并发 Release，Tampermonkey 通常会在之后自动升级。若要本地构建：`python tools/patch_afterchat.py` 会用 `vendor/afterchat.user.js` + `tools/ac-sync.module.js` + `tools/ac-assets.module.js` 生成 `dist/afterchat-autosync.user.js`（在 `try { initialize(); }` 注入口前注入，同名同 namespace，可直接覆盖旧脚本槽位）。
 - **首次启用**：在任意支持站点点右下角导出按钮左侧的 `⇅` 小圆钮 → 面板里「开启自动同步」→ 选目录。建议选一个空目录（首次先手工建好）；多人共用一台机器可各自选别的目录。每个平台在所选目录下建 `<平台>\` 与 `<平台>\_failed\`。
 - **少选一次目录（同站点复用）**：目录句柄存在本站点浏览器里（IndexedDB）。同一站点再次点「开启自动同步」会直接复用已选目录，**不再弹目录选择器**；面板里的「选择目录」也是复用优先（无存档或复用失败才弹选择器），「更换目录」则总是弹选择器换到别的目录。选择器带固定 `id`（`ac-sync-root`），浏览器会记住该站点上次所选目录，下次选择默认停在原处。锚点保留、文件同名覆盖，重绑不会重导。
 - **跨站限制（仅油猴模式，浏览器规则，绕不开）**：目录句柄按站点隔离，浏览器不允许跨域名传递或复用——在 ChatGPT 站选过的目录，Grok / Gemini 站仍要各选一次（29 个站点各选一次）。这不是脚本偷懒：File System Access 的句柄和 `showDirectoryPicker({ id })` 的记忆都是按源（origin）保存的，跨站 `postMessage` 传句柄会被浏览器拒绝，权限请求也要求同源页+用户手势。要真正做到「全站只选一次」+ 控制台，用上面的 MV3 扩展。重选时默认停在上次目录，只需点一下确认，已经把操作压到最少。
@@ -67,7 +67,9 @@ AfterChat 油猴脚本加了常驻同步模块：打开**任意 29 个已适配�
 - **触发时机**：脚本启动 15 秒跑一轮，之后每 10 分钟一轮，从别的标签切回页面也触发（60 秒防抖）；后台页不跑。连续失败会退避，单飞锁防止并发。
 - **平台范围（29 个，全部默认开启）**：M365 Copilot、Microsoft Copilot、腾讯 ima、Z.ai、智谱清言、DuckDuckGo、Perplexity、DeepSeek、通义千问、千问、腾讯元宝、腾讯混元、Kimi、豆包/Dola、MiniMax Agent、Google AI Studio、ChatGPT、Grok(x.com)、Grok Web、Gemini、Google AI Mode、Arena、Mistral、Sakana、Claude、Poe、Monica、StepFun Studio、StepFun Chat。要缩减范围就在同步模块的 `AC_SYNC_PLATFORMS` 数组里删对应 id。
 - **只读导出**：只读取网页对话并写 `_sync` 文件，不会在网站上创建或修改任何对话。
-- **失败与重试**：每平台的待办队列持久化在 `_sync\<平台>\_sync_index.json`，逐条处理、处理一条落一次盘，浏览器崩溃/重启后从索引续传不丢账。单条拉取失败指数退避轮内重试，跨轮累计超限（6 次）转挂起：写 `_failed\<时间>-<标题>.md` 并定时跳过 24h 后自动重试。命中站点限流（429）时本轮即停，平台静默 30 分钟后自动续排，期间批量收窄。转换器递归扫描 `_sync` 时会跳过所有名为 `_failed` 的目录组件，`_sync_index.json` 也按 JSON 门控自动跳过，两者都不会被摄入。有任何欠账（待办/挂起/限流）时同步锚点不推进，下一轮自动补齐。
+- **失败与重试**：每平台的待办队列持久化在 `_sync\<平台>\_sync_index.json`，逐条处理、处理一条落一次盘，浏览器崩溃/重启后从索引续传不丢账。单条拉取失败指数退避轮内重试，跨轮累计超限（6 次）转挂起：写 `_failed\<时间>-<标题>.md` 并定时跳过 24h 后自动重试。错误会区分 401/403（需重新授权）、404（永久缺失）、429（限流），兼容旧版仅状态码文本的报错；命中站点限流（429）时本轮即停，读取 `Retry-After` 并在 30 分钟上限内静默后自动续排，期间批量收窄。转换器递归扫描 `_sync` 时会跳过所有名为 `_failed` 的目录组件，`_sync_index.json` 也按 JSON 门控自动跳过，两者都不会被摄入。有任何欠账（待办/挂起/限流）时同步锚点不推进，下一轮自动补齐。
+- **ChatGPT 附件保全**：ChatGPT 对话同步时会扫描 `image_asset_pointer`、`file_id`、estuary URL 等引用，在 `_sync\openai\_assets\<conversationId>.manifest.json` 写附件清单；URL 去掉查询参数后再落盘，不下载大文件、不改现有 Markdown。转换器扫描 `_sync` 时会跳过所有名为 `_assets` 的目录组件，清单不会被当作对话摄入。
+- **ChatGPT 归档补扫**：每 24 小时补扫一次归档会话（首次在索引里没有补扫时间时立即执行），与主增量队列共用待办但不移动主增量锚点；补扫时间记在 `_sync\openai\_sync_index.json` 的 `lastArchivedScanAt`。
 - **重置起点(重导)**：面板里「重置起点(重导)」删锚点并清该平台的 `_sync_index.json` 与 `_failed\`，下一轮按新起点重拉；因为转换器按 URL 会话 ID + 内容去重，重导在 deja 里是零增量（repair 语义）。
 
 ## CI / 自动更新

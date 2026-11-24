@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url';
 
 const repoRoot = resolve(import.meta.dirname, '..');
 const moduleText = readFileSync(resolve(repoRoot, 'tools/ac-sync.module.js'), 'utf8');
+const assetsModuleText = readFileSync(resolve(repoRoot, 'tools/ac-assets.module.js'), 'utf8');
 
 class NodeDirectoryHandle {
   constructor(name, parentPath, root) {
@@ -152,6 +153,12 @@ globals.indexedDB = {
 };
 
 const harness = `
+globalThis.crypto = globalThis.crypto || { subtle: { digest: async (_alg, bytes) => {
+  let hash = 2166136261;
+  for (const byte of bytes) { hash ^= byte; hash = Math.imul(hash, 16777619); }
+  const hex = (hash >>> 0).toString(16).padStart(8, '0').repeat(8);
+  return Uint8Array.from(hex.match(/../g), (part) => parseInt(part, 16));
+} } };
 const parseStartInput = (value) => {
   if (!value) return null;
   const ms = Number(value);
@@ -168,6 +175,7 @@ const fmtStartStamp = () => '';
 const sanitizeFilename = (value) => String(value);
 let createUI = () => {};
 ${moduleText.replace(/\/\/ ---- UI：[\s\S]*$/, '').replace(/const acSyncExtReady = new Promise\([\s\S]*?\n  \}\);/, 'const acSyncExtReady = Promise.resolve(true);')}
+${assetsModuleText}
 globalThis.__AC_TEST__ = {
   getExtensionMode: () => acSyncExtensionMode,
   refreshRoot: () => acSyncRefreshExtRoot(),
@@ -176,6 +184,9 @@ globalThis.__AC_TEST__ = {
   acSyncReadIndex,
   acSyncWriteIndex,
   acSyncConversationIdFromUrl,
+  acSyncErrorInfo,
+  acSyncParseRetryAfterMs,
+  acAssets: globalThis.window.__AC_ASSETS__,
   parseStartInput,
   acSyncRunStamp,
 };
@@ -207,6 +218,25 @@ try {
     test.acSyncConversationIdFromUrl(url),
     '84c59435-67e4-4d06-ae91-aeb0aece7c85'
   );
+  const notFound = test.acSyncErrorInfo(Object.assign(new Error('详情API 404: Not Found'), { status: 404 }));
+  assert.equal(notFound.kind, 'not-found');
+  assert.equal(notFound.retryable, false);
+  const needsAuth = test.acSyncErrorInfo(Object.assign(new Error('列表API 403: Forbidden'), { status: 403 }));
+  assert.equal(needsAuth.kind, 'needs-auth');
+  assert.equal(needsAuth.needsAuth, true);
+  const legacy429 = test.acSyncErrorInfo(new Error('列表API 429: Too Many Requests'));
+  assert.equal(legacy429.kind, 'rate-limit');
+  assert.equal(test.acSyncParseRetryAfterMs('12'), 12000);
+  const refs = await test.acAssets.discoverReferences({
+    mapping: {
+      n1: { message: { content: { content_type: 'image_asset_pointer', image_asset_pointer: { file_id: 'file_abc123' } } } },
+    },
+  });
+  assert.ok(refs.some((ref) => ref.fileId === 'file_abc123'));
+  const descriptors = test.acAssets.buildDescriptors(refs);
+  const manifest = test.acAssets.applyManifest(null, 'conv-1', descriptors);
+  assert.equal(manifest.conversationId, 'conv-1');
+  assert.equal(manifest.statistics.assetCount, descriptors.length);
   const oldName = '20261120-215251-罗小黑战记观看顺序.md';
   const newName = '20261120-215908-罗小黑战记观看顺序.md';
   root.directories.add('grokcom');
@@ -226,6 +256,7 @@ try {
     backoffUntil: 0,
     recent429Count: 0,
     last429At: 0,
+  lastArchivedScanAt: 0,
   };
 
   await test.acSyncUpgradeExportedFiles(grokDir, index);

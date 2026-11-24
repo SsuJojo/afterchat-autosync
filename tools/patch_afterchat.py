@@ -27,6 +27,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_SOURCE_FILE = REPO_ROOT / "vendor" / "afterchat.user.js"
 DEFAULT_MODULE = REPO_ROOT / "tools" / "ac-sync.module.js"
+DEFAULT_ASSET_MODULE = REPO_ROOT / "tools" / "ac-assets.module.js"
 DEFAULT_OUT = REPO_ROOT / "dist" / "afterchat-autosync.user.js"
 DEFAULT_VERSION_TAG = "ac2"
 DEFAULT_UPDATE_URL = "https://github.com/SsuJojo/afterchat-autosync/releases/latest/download/afterchat-autosync.user.js"
@@ -219,6 +220,9 @@ def patch(args) -> int:
     # 2) 读模块（此文件由另一任务并行维护，缺失时报清楚即可）
     module_path = Path(args.module)
     module_text = read_text(module_path, "AC-SYNC 模块")
+    asset_module_path = Path(args.asset_module)
+    asset_module_text = read_text(asset_module_path, "AC asset 模块")
+    module_text = asset_module_text.strip("\n") + "\n" + module_text
     module_line_count = len([ln for ln in module_text.strip("\n").split("\n")]) if module_text.strip() else 0
 
     # 3) 幂等清理旧注入块
@@ -339,6 +343,8 @@ def main(argv=None) -> int:
                    help="可选：直接拉取上游 raw URL（优先于 --source-file；会发起网络请求）")
     p.add_argument("--module", default=DEFAULT_MODULE,
                    help=f"要注入的 AC-SYNC 模块路径（默认 {DEFAULT_MODULE}）")
+    p.add_argument("--asset-module", default=DEFAULT_ASSET_MODULE,
+                   help=f"要注入的 AC asset 模块路径（默认 {DEFAULT_ASSET_MODULE}）")
     p.add_argument("--out", default=DEFAULT_OUT,
                    help=f"输出路径（默认 {DEFAULT_OUT}）")
     p.add_argument("--version-tag", default=DEFAULT_VERSION_TAG,
