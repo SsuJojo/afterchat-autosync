@@ -839,6 +839,7 @@
       ? 1
       : AC_SYNC_DRAIN_BATCH_STABLE;
 
+    let lastErrorKind = null;
     while (index.pendingConversationIds.length > 0 && processed < batch && !stopFor429) {
       const cid = index.pendingConversationIds[0];
       if (drained.has(cid)) {
@@ -852,7 +853,6 @@
       let lastMsg = '';
       let was429 = false;
       let rateLimitMs = null;
-      let lastErrorKind = null;
 
       for (let attempt = 0; attempt <= AC_SYNC_IN_ROUND_RETRIES; attempt++) {
         try {

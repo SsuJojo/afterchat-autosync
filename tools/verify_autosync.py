@@ -120,6 +120,7 @@ if mod:
         and r"\ud800-\udfff" in mod
         and "acSyncSanitizeFsName(upstreamFilename" in mod,
     )
+    check("module: round-level lastErrorKind scope", "let lastErrorKind = null;\n    while (index.pendingConversationIds" in mod)
     check("module: archived URLSearchParams rewrite",
           "searchParams.set('is_archived'" in mod and "/backend-api/conversations" in mod)
     check("asset module: reference discovery", "discoverReferences" in assets_mod)
