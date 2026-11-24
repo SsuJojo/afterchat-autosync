@@ -114,6 +114,12 @@ if mod:
     check("module: archived scan field", "lastArchivedScanAt" in mod)
     check("module: project scan field", "lastProjectScanAt" in mod and "project:" in mod)
     check("module: upstream-safe adapter wrapping", "acSyncWrapOpenAiAdapter" in mod)
+    check(
+        "module: filesystem-safe filenames",
+        "acSyncSanitizeFsName" in mod
+        and r"\ud800-\udfff" in mod
+        and "acSyncSanitizeFsName(upstreamFilename" in mod,
+    )
     check("module: archived URLSearchParams rewrite",
           "searchParams.set('is_archived'" in mod and "/backend-api/conversations" in mod)
     check("asset module: reference discovery", "discoverReferences" in assets_mod)

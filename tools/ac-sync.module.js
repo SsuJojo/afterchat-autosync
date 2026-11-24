@@ -45,6 +45,19 @@
   const AC_SYNC_ARCHIVE_SCAN_INTERVAL = 24 * 60 * 60 * 1000; // ChatGPT 归档补扫：24h 一次
   const AC_SYNC_PROJECT_SCAN_INTERVAL = 24 * 60 * 60 * 1000; // ChatGPT 项目补扫：24h 一次
 
+  // 上游 sanitizeFilename 只过滤 ASCII 控制字符；FSA/Windows 还会拒绝代理项、保留名和尾点空格。
+  function acSyncSanitizeFsName(value, maxLen = 80) {
+    let safe = String(value || '')
+      .replace(/[\u0000-\u001f\u007f-\u009f\ud800-\udfff]/g, '_')
+      .replace(/[\\/:*?"<>|]/g, '_')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .replace(/[. ]+$/, '');
+    if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(safe)) safe = `_${safe}`;
+    if (safe.length > maxLen) safe = safe.slice(0, maxLen).replace(/[. _-]+$/, '');
+    return safe || 'untitled';
+  }
+
   // 运行时包装 ChatGPT adapter：不修改上游 vendor，只包装当前实例使用的 fetch；
   // 把非 2xx 转成结构化 Error，并让列表请求按参数补扫归档/项目会话。
   function acSyncSetConversationArchiveFlag(resource, archived) {
@@ -672,7 +685,7 @@
       `- 处理: 挂起 24h 后自动重试`,
       '',
     ];
-    const base = `${runTs}-${sanitizeFilename(f.title, 80)}`;
+    const base = `${runTs}-${acSyncSanitizeFsName(f.title, 80)}`;
     let failName = `${base}.md`;
     let n = 2;
     while (usedFailNames.has(failName)) { failName = `${base}-${n}.md`; n++; }
@@ -868,7 +881,9 @@
           // 文件名沿用上游时间前缀规则；快照注入 t 保证跨批次前缀稳定，
           // exportedFilenames 登记 → 同秒同标题补 -2/-3 而非覆盖
           const conv = { id: cid, title: chatTitle, t: snap.t };
-          const filename = makeMarkdownZipFilename(conv, 0, 1, usedNames);
+          const upstreamFilename = makeMarkdownZipFilename(conv, 0, 1, usedNames);
+          const filename = acSyncSanitizeFsName(upstreamFilename, 180);
+          usedNames.delete(upstreamFilename);
           await acSyncWriteFile(platformDir, filename, md);
           ok = true;
           newFilename = filename;
