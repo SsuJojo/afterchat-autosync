@@ -119,6 +119,55 @@
 2. **第二期（数据完整性）**：ChatGPT 附件 sidecar；先发现 + manifest，不下载大文件；确保 `chat2deja.py` 不会摄入 sidecar。
 3. **第三期（按需）**：附件修复、归档/项目补扫、暂停/恢复按钮；这些都应有 feature flag，不影响现有 29 平台同步。
 
+## 五点一、当前可直接开工的任务包
+
+> 复核日期：2026-11-24。以下按“能否在不改主同步语义的前提下落地”排序。
+
+### 任务包 A：错误结构化 + `Retry-After`（立即可做，P1）
+
+- **为什么先做**：旧项目只有 `gpt_parseRetryAfterMs()` 与 404 永久失败判断值得复用；新项目已经有 429 静默、轮内退避、毒丸队列，不能替换。
+- **代码落点**：
+  - 旧常量参考：`C:\Users\SsuJo_\Documents\GitHub\chatgpt-degrade-checker\js\gpt-export.js:286`、`js/gpt-export.js:1778`、`js/gpt-export.js:3534`。
+  - 新同步主循环：`tools/ac-sync.module.js:413`、`tools/ac-sync.module.js:483`、`tools/ac-sync.module.js:571`、`tools/ac-sync.module.js:588`。
+  - ChatGPT adapter 的错误源：`vendor/afterchat.user.js:502`、`vendor/afterchat.user.js:6196`、`vendor/afterchat.user.js:6270`、`vendor/afterchat.user.js:6296`；这些位置把 `resp.status` 只拼进 Error 文本。
+- **最小改法**：
+  1. 在 `vendor/afterchat.user.js` 的 ChatGPT fetch 失败分支给 Error 附带 `{ status, retryAfterMs, retryable, needsAuth }`；不改错误中文文案。
+  2. 在 `tools/ac-sync.module.js` 抽一个 `acSyncErrorInfo(err)`：优先读结构化字段，回退现有 `acSyncIsRateLimit()` 文本匹配。
+  3. 401/403 → 标记 `needsAuth` 并在平台状态里给出明确提示；404 → 直接转毒丸，不再做 2 次轮内重试；429 → 仍走现有 30 分钟静默，但 `Retry-After` 可缩短或延长本轮等待（保留 30 分钟硬上限）。
+  4. 给 `acSyncRun()` 结果补 `lastErrorKind`，仅用于控制台展示，不改变现有返回类型。
+- **验收**：静态校验 + 新增针对错误分类的 Node 小测试（不联网），确认旧文本错误仍按原路径工作。
+- **风险**：低。只动错误识别和提示，不碰队列、锚点、Markdown 格式。
+
+### 任务包 B：附件发现与 manifest 原型（可并行启动，P0 数据保全）
+
+- **为什么可以做**：旧项目的 `discoverReferences()`、`isAllowedUrl()`、`redactUrl()`、`readResponseBytes()`、`createManifest()` 基本不依赖 ZIP；真正绑 ZIP 的是 `verifyAssetEntry()`、`purgeInvalidAssets()` 和写 JSZip 的部分，不要迁移。
+- **代码落点**：
+  - 旧纯函数：`C:\Users\SsuJo_\Documents\GitHub\chatgpt-degrade-checker\js\backups-assets.js:5`、`js/backups-assets.js:405`、`js/backups-assets.js:433`、`js/backups-assets.js:531`、`js/backups-assets.js:703`、`js/backups-assets.js:789`。
+  - 新 adapter：`vendor/afterchat.user.js:6295` 拿详情 JSON；`vendor/afterchat.user.js:6303` 只导出 `content_type === 'text'`，附件指针会丢。
+  - 新同步写盘：`tools/ac-sync.module.js:256` 目前只写文本；`extension/offscreen.js:138` 的桥也只 `stream.write(args.content)`。
+- **最小改法**：
+  1. 先把附件发现迁成独立纯函数模块（建议 `tools/ac-assets.module.js`），输入整份 conversation JSON，输出稳定 `assetId / sourceUrl / fileId / filename / mimeType / pointer` 列表；URL 落 manifest 时先 `redactUrl()`。
+  2. 原型阶段只生成 `_sync/openai/_assets/<conversationId>/manifest.json`，不下载二进制、不改 Markdown、不改扩展桥。manifest 使用 sidecar 专用扩展名 `.manifest.json`，确保 `chat2deja.py` 不会把它当对话摄入。
+  3. 在 `chat2deja.py` 的 `os.walk(_sync)` 目录过滤里显式跳过 `_assets`，并在静态校验中加断言；这是对现有 deja 摄入管道的必要保护。
+  4. 等 manifest 能被控制台只读查看后，再决定要不要扩桥写二进制；不要一开始就把 ArrayBuffer/base64 塞进现有消息桥。
+  5. 首版限额先沿用旧项目思路：单会话 80 个、单资源 25 MB、总量 200 MB；但原型不下载时可只写上限字段。
+- **验收**：用一份脱敏 ChatGPT 详情 JSON 跑纯函数，断言能发现 `image_asset_pointer` / `file_id` / estuary URL，重复引用去重，query 参数被移除；静态校验确认 sidecar 不被转换器扫描。
+- **风险**：中低。核心风险不是发现逻辑，而是 sidecar 误入 deja；先 manifest-only 可以把风险压住。
+
+### 任务包 C：归档会话补扫（建议放在 A 之后，P1）
+
+- **为什么暂不最先做**：旧项目 `is_archived=false/true` 双路枚举很直接，但新项目用锚点判断增量（`tools/ac-sync.module.js:466`、`tools/ac-sync.module.js:638`）；归档补扫如果混进主增量，会把锚点和待办队列语义搞乱。
+- **代码落点**：`vendor/afterchat.user.js:6259` 固定 `is_archived=false&is_starred=false`；`tools/ac-sync.module.js:498` 依赖列表时间推进锚点。
+- **启动条件**：任务包 A 的错误分类已落地，且明确“补扫失败不影响主队列锚点”。
+- **最小改法**：在 ChatGPT adapter 增加独立的低频补扫入口（例如 `scanArchivedConversations()`），只把 ID 写进单独 sidecar/索引；默认关闭，先用手动触发验证，不接自动调度。
+- **风险**：中。容易误伤现有增量语义，所以排在 A 后、B 后。
+
+### 暂不启动
+
+- `Retry-After` 之外的限流状态机：现有 429 静默已经够用。
+- workspace 发现、暂停/恢复按钮、资产修复/孤儿清理：收益依赖前面两项先稳定；现在不要并行开多条线。
+- ZIP 浏览、原生拦截、全量导出、旧 CSS：文档已明确不迁移。
+
 ## 六、验收检查
 
 - `python -X utf8 tools/verify_autosync.py --base .` 通过。
