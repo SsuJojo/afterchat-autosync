@@ -110,11 +110,17 @@ if mod:
     check("module: structured error classification", "acSyncErrorInfo" in mod and "lastErrorKind" in mod)
     check("module: Retry-After parsing", "acSyncParseRetryAfterMs" in mod)
     check("module: ChatGPT asset sidecar", "_assets" in mod and "__AC_ASSETS__" in mod)
+    check("module: ChatGPT asset bytes", "acSyncWriteBytes" in mod and "writeBytes" in mod)
     check("module: archived scan field", "lastArchivedScanAt" in mod)
+    check("module: project scan field", "lastProjectScanAt" in mod and "project:" in mod)
     check("module: upstream-safe adapter wrapping", "acSyncWrapOpenAiAdapter" in mod)
+    check("module: archived URLSearchParams rewrite",
+          "searchParams.set('is_archived'" in mod and "/backend-api/conversations" in mod)
     check("asset module: reference discovery", "discoverReferences" in assets_mod)
     check("asset module: URL redaction", "redactUrl" in assets_mod)
     check("asset module: manifest", "createManifest" in assets_mod and "applyManifest" in assets_mod)
+    check("asset module: binary fetch and validation",
+          "fetchAsset" in assets_mod and "validateAssetBytes" in assets_mod and "detectAssetFormat" in assets_mod)
 
 patch = text(PATCH) or ""
 if patch:
@@ -208,6 +214,8 @@ for label, path, needles in (
      ("acSyncExtDb", "getRoot", "createWritable", "listChats")),
     ("offscreen router keeps channel open", EXT_OFFSCREEN_JS,
       ("sendResponse({ __error:", "return true;")),
+    ("offscreen supports binary writes", EXT_OFFSCREEN_JS,
+      ("args.base64", "new Uint8Array")),
     ("page bridge API", EXT_PAGE_BRIDGE, ("__AC_SYNC_EXT_CALL__", "__acSyncExtReq")),
     ("content bridge relay", EXT_CONTENT_BRIDGE, ("chrome.runtime.sendMessage", "__acSyncExtRootChanged")),
 ):

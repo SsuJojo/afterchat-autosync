@@ -43,55 +43,98 @@
   const AC_SYNC_DRAIN_BATCH_STABLE = 60;              // 常规小批量排水条数
   const AC_SYNC_EXPORTED_CAP = 2000;                  // 已导出登记上限（防索引无限膨胀）
   const AC_SYNC_ARCHIVE_SCAN_INTERVAL = 24 * 60 * 60 * 1000; // ChatGPT 归档补扫：24h 一次
+  const AC_SYNC_PROJECT_SCAN_INTERVAL = 24 * 60 * 60 * 1000; // ChatGPT 项目补扫：24h 一次
 
-  // 运行时包装 ChatGPT adapter：不修改上游 vendor，给 fetch 错误补结构化字段，
-  // 并让 getAllConversations 支持 includeArchived 补扫参数。
+  // 运行时包装 ChatGPT adapter：不修改上游 vendor，只包装当前实例使用的 fetch；
+  // 把非 2xx 转成结构化 Error，并让列表请求按参数补扫归档/项目会话。
+  function acSyncSetConversationArchiveFlag(resource, archived) {
+    try {
+      const url = new URL(String(resource), globalThis.location?.href || 'https://chatgpt.com');
+      if (!url.pathname.endsWith('/backend-api/conversations')) return String(resource);
+      url.searchParams.set('is_archived', archived ? 'true' : 'false');
+      const relative = url.origin === (globalThis.location?.origin || 'https://chatgpt.com')
+        ? `${url.pathname}${url.search}`
+        : url.toString();
+      return relative;
+    } catch (e) { return String(resource); }
+  }
+
+  function acSyncWrapFetchWithErrors(activeFetch) {
+    const parseRetryAfterMs = acSyncParseRetryAfterMs;
+    return async function (resource, init) {
+      let response;
+      try { response = await activeFetch.call(this, resource, init); }
+      catch (err) {
+        const info = acSyncErrorInfo(err);
+        if (info.status || info.needsAuth) {
+          Object.assign(err, { status: info.status, needsAuth: info.needsAuth, retryable: info.retryable, notFound: info.notFound });
+        }
+        throw err;
+      }
+      if (!response?.ok && String(resource || '').includes('/backend-api/')) {
+        const status = Number(response.status) || 0;
+        const error = new Error(`API ${status}: ${response.statusText || ''}`.trim());
+        error.status = status;
+        error.retryable = status === 429 || (status >= 500 && status < 600);
+        error.needsAuth = status === 401 || status === 403;
+        error.notFound = status === 404;
+        if (status === 429) error.retryAfterMs = parseRetryAfterMs(response.headers?.get?.('retry-after'));
+        throw error;
+      }
+      return response;
+    };
+  }
+
+  function acSyncIsArchivedConversation(conversation) {
+    if (!conversation || typeof conversation !== 'object') return false;
+    return conversation.is_archived === true || conversation.archived === true;
+  }
+
+  async function acSyncListProjects(adapter) {
+    if (typeof adapter._headers !== 'function') return [];
+    const headers = await adapter._headers();
+    const response = await fetch('/backend-api/gizmos/snorlax/sidebar', { headers });
+    if (!response?.ok) {
+      const status = Number(response?.status) || 0;
+      const error = new Error(`项目列表API ${status}: ${response?.statusText || ''}`.trim());
+      error.status = status;
+      error.retryable = status === 429 || (status >= 500 && status < 600);
+      error.needsAuth = status === 401 || status === 403;
+      error.notFound = status === 404;
+      if (status === 429) error.retryAfterMs = acSyncParseRetryAfterMs(response?.headers?.get?.('retry-after'));
+      throw error;
+    }
+    const data = await response.json();
+    const projects = [];
+    for (const item of Array.isArray(data?.items) ? data.items : []) {
+      const id = String(item?.gizmo?.id || '');
+      if (id && !projects.some((project) => project.id === id)) {
+        projects.push({ id, title: String(item?.gizmo?.display?.name || `Project ${id}`) });
+      }
+    }
+    return projects;
+  }
+
   function acSyncWrapOpenAiAdapter(adapter) {
     if (!adapter || adapter.id !== 'openai' || adapter.__acSyncWrapped) return adapter;
     const wrapped = Object.create(adapter);
     wrapped.__acSyncWrapped = true;
     wrapped.getAllConversations = async function (onProgress, options = {}) {
+      const originalFetch = adapter._headers
+        ? await adapter._headers().then(() => globalThis.fetch).catch(() => globalThis.fetch)
+        : globalThis.fetch;
+      globalThis.fetch = acSyncWrapFetchWithErrors(function (resource, init) {
+        const target = acSyncSetConversationArchiveFlag(resource, options.includeArchived === true);
+        return originalFetch.call(this, target, init);
+      });
+      try { return await adapter.getAllConversations.call(this, onProgress, options); }
+      finally { globalThis.fetch = originalFetch; }
+    };
+    wrapped.getProjectConversations = async function (projectId, onProgress) {
       const originalFetch = globalThis.fetch;
-      const parseRetryAfterMs = acSyncParseRetryAfterMs;
-      globalThis.fetch = async function (resource, init) {
-        let response;
-        try { response = await originalFetch.call(this, resource, init); }
-        catch (err) {
-          const info = acSyncErrorInfo(err);
-          if (info.status || info.needsAuth) {
-            Object.assign(err, { status: info.status, needsAuth: info.needsAuth, retryable: info.retryable, notFound: info.notFound });
-          }
-          throw err;
-        }
-        if (!response?.ok && String(resource || '').includes('/backend-api/')) {
-          const status = Number(response.status) || 0;
-          const error = new Error(`API ${status}: ${response.statusText || ''}`.trim());
-          error.status = status;
-          error.retryable = status === 429 || (status >= 500 && status < 600);
-          error.needsAuth = status === 401 || status === 403;
-          error.notFound = status === 404;
-          if (status === 429) error.retryAfterMs = parseRetryAfterMs(response.headers?.get?.('retry-after'));
-          throw error;
-        }
-        return response;
-      };
-      try {
-        if (!options.includeArchived) return await adapter.getAllConversations.call(this, onProgress, options);
-        const originalUrl = globalThis.URL;
-        const patchedUrl = class extends originalUrl {
-          constructor(input, base) {
-            super(input, base);
-            if (this.pathname === '/backend-api/conversations' && !this.searchParams.has('is_archived')) {
-              this.searchParams.set('is_archived', 'true');
-            }
-          }
-        };
-        globalThis.URL = patchedUrl;
-        try { return await adapter.getAllConversations.call(this, onProgress, options); }
-        finally { globalThis.URL = originalUrl; }
-      } finally {
-        globalThis.fetch = originalFetch;
-      }
+      globalThis.fetch = acSyncWrapFetchWithErrors(originalFetch);
+      try { return await adapter.getProjectConversations.call(this, projectId, onProgress); }
+      finally { globalThis.fetch = originalFetch; }
     };
     return wrapped;
   }
@@ -146,6 +189,13 @@
   class AcSyncExtWritable {
     constructor(token) { this.__token = token; }
     async write(content) { return acSyncExtCall('write', { token: this.__token, content }); }
+    async writeBytes(bytes) {
+      const source = bytes instanceof ArrayBuffer ? new Uint8Array(bytes) : bytes;
+      if (!(source instanceof Uint8Array)) throw new Error('writeBytes 需要 Uint8Array 或 ArrayBuffer');
+      let binary = '';
+      for (let i = 0; i < source.length; i += 1) binary += String.fromCharCode(source[i]);
+      return acSyncExtCall('write', { token: this.__token, base64: btoa(binary) });
+    }
     async close() { return acSyncExtCall('close', { token: this.__token }); }
   }
 
@@ -313,6 +363,95 @@
     await writable.close();
   }
 
+  async function acSyncWriteBytes(dirHandle, relativePath, bytes) {
+    const segments = String(relativePath).split('/').filter((part) => part && part !== '.' && part !== '..');
+    if (!segments.length) throw new Error('附件路径为空');
+    let dir = dirHandle;
+    for (const segment of segments.slice(0, -1)) {
+      dir = await dir.getDirectoryHandle(segment, { create: true });
+    }
+    const fileHandle = await dir.getFileHandle(segments[segments.length - 1], { create: true });
+    const writable = await fileHandle.createWritable();
+    try {
+      if (typeof writable.writeBytes === 'function') await writable.writeBytes(bytes);
+      else if (typeof acSyncExtensionMode !== 'undefined' && acSyncExtensionMode) {
+        let binary = '';
+        for (let i = 0; i < bytes.length; i += 1) binary += String.fromCharCode(bytes[i]);
+        await writable.write({ base64: btoa(binary) });
+      } else await writable.write(bytes);
+    } finally {
+      await writable.close();
+    }
+  }
+
+  async function acSyncMaterializeAssets(adapter, assetsDir, conversationId, references, manifest) {
+    const api = window.__AC_ASSETS__;
+    if (!api?.buildDescriptors || !api?.applyManifest || !api?.getAssetCandidates || !api?.fetchAsset || !api?.validateAssetBytes) return;
+    const origin = globalThis.location?.origin || 'https://chatgpt.com';
+    const headers = adapter?._headers
+      ? await adapter._headers().catch(() => ({}))
+      : {};
+    const manifestBase = api.applyManifest(manifest, conversationId, []);
+    const descriptors = Object.values(manifestBase.assets || {});
+    const sourceByAssetId = new Map();
+    const freshDescriptors = api.buildDescriptors(references);
+    for (let index = 0; index < freshDescriptors.length; index += 1) {
+      const assetId = freshDescriptors[index].assetId;
+      sourceByAssetId.set(assetId, references[index]);
+      if (!manifestBase.assets[assetId]) manifestBase.assets[assetId] = freshDescriptors[index];
+    }
+    const totalLimit = api.DEFAULT_LIMITS.maxTotalBytes;
+    let total = 0;
+    for (const descriptor of descriptors) {
+      if (!api.isSafeAssetPath(descriptor.path)) continue;
+      if (descriptor.status === 'available') {
+        try {
+          const existing = new Uint8Array(await (await (await assetsDir.getFileHandle(descriptor.path, { create: false })).getFile()).arrayBuffer());
+          const verification = api.validateAssetBytes(existing, { mimeType: descriptor.mimeType, filename: descriptor.filename });
+          if (verification.valid && await api.sha256(existing) === descriptor.assetId) {
+            total += existing.byteLength;
+            continue;
+          }
+        } catch (e) { /* 重新下载 */ }
+      }
+      const reference = sourceByAssetId.get(descriptor.assetId);
+      if (!reference) continue;
+      let result = null;
+      const candidates = api.getAssetCandidates(reference, { origin });
+      for (const candidate of candidates) {
+        if (candidate.startsWith('data:')) {
+          result = await api.fetchAsset(reference, null, { origin });
+        } else {
+          const parsed = new URL(candidate, origin);
+          const sameOrigin = parsed.origin === origin;
+          result = await api.fetchAsset(reference, (url) => fetch(String(url), {
+            headers: sameOrigin ? headers : undefined,
+            credentials: sameOrigin ? 'include' : 'omit',
+          }), { origin });
+          if (result?.status === 'rate-limit' || result?.status === 'unauthorized') break;
+        }
+        if (result?.status === 'available' && result.bytes) break;
+      }
+      if (result?.status === 'unauthorized' || result?.status === 'rate-limit') break;
+      const size = result?.bytes?.byteLength || 0;
+      if (result?.status === 'available' && size && total + size <= totalLimit) {
+        const storedPath = result.descriptor.path;
+        await acSyncWriteBytes(assetsDir, storedPath, result.bytes);
+        total += size;
+        Object.assign(descriptor, result.descriptor, { path: storedPath });
+        continue;
+      } else if (result && result.status !== 'available') {
+        descriptor.status = result.status === 'too-large' ? 'too-large' : result.status;
+        descriptor.error = result.reason || result.status;
+      } else if (total + size > totalLimit) {
+        descriptor.status = 'too-large';
+        descriptor.error = 'total-limit-exceeded';
+      }
+    }
+    const finalManifest = api.applyManifest(manifestBase, conversationId, descriptors);
+    await acSyncWriteFile(assetsDir, `${conversationId}.manifest.json`, JSON.stringify(finalManifest, null, 2));
+  }
+
   function acSyncRunStamp(ms) {
     const d = new Date(ms);
     const p2 = (n) => String(n).padStart(2, '0');
@@ -340,6 +479,7 @@
       recent429Count: 0,
       last429At: 0,
       lastArchivedScanAt: 0,
+      lastProjectScanAt: 0,
     };
   }
 
@@ -361,6 +501,7 @@
     const r = Number(raw.recent429Count); if (Number.isFinite(r)) idx.recent429Count = Math.max(0, Math.floor(r));
     const l = Number(raw.last429At); if (Number.isFinite(l)) idx.last429At = l;
     const a = Number(raw.lastArchivedScanAt); if (Number.isFinite(a)) idx.lastArchivedScanAt = a;
+    const p = Number(raw.lastProjectScanAt); if (Number.isFinite(p)) idx.lastProjectScanAt = p;
     return idx;
   }
 
@@ -580,8 +721,12 @@
 
     const now = Date.now();
     let archivedScanDue = false;
+    let projectScanDue = false;
     if (id === 'openai' && Number(index.lastArchivedScanAt) + AC_SYNC_ARCHIVE_SCAN_INTERVAL <= now) {
       archivedScanDue = typeof adapter.getAllConversations === 'function';
+    }
+    if (id === 'openai' && Number(index.lastProjectScanAt) + AC_SYNC_PROJECT_SCAN_INTERVAL <= now) {
+      projectScanDue = typeof adapter.getProjectConversations === 'function';
     }
     const pendingSet = new Set(index.pendingConversationIds);
     let maxSeenTime = 0;
@@ -624,16 +769,48 @@
             const poison = index.poison[cid];
             if (poison && Number(poison.until) > now) continue;
             const exportedT = index.exportedConversations[cid];
-            if (typeof exportedT === 'number') continue;
+            if (typeof exportedT === 'number' && !acSyncIsArchivedConversation(c)) continue;
             pendingSet.add(cid);
             index.pendingConversationIds.push(cid);
-            index.pendingConversations[cid] = { title: String(c.title || 'untitled'), t: getConversationSortTime(c), attempts: 0, error: null, source: 'archived' };
+            index.pendingConversations[cid] = { title: String(c.title || 'untitled'), t: getConversationSortTime(c), attempts: 0, error: null, source: acSyncIsArchivedConversation(c) ? 'archived' : 'list-refresh' };
             queuedCount++;
           }
           index.lastArchivedScanAt = now;
           await acSyncWriteIndex(platformDir, index);
         }
       } catch (e) { console.warn('[AC-Sync] 归档补扫失败:', e); }
+    }
+
+    // ---- ChatGPT 项目补扫：低频、独立去重，失败不影响主队列和锚点 ----
+    if (projectScanDue) {
+      try {
+        const projects = await acSyncListProjects(adapter);
+        for (const project of projects) {
+          try {
+            const result = await adapter.getProjectConversations(project.id, null);
+            const items = Array.isArray(result) ? result : (result?.conversations || []);
+            for (const c of items) {
+              const cid = String(c?.id || '');
+              if (!cid || pendingSet.has(cid)) continue;
+              const poison = index.poison[cid];
+              if (poison && Number(poison.until) > now) continue;
+              if (typeof index.exportedConversations[cid] === 'number') continue;
+              pendingSet.add(cid);
+              index.pendingConversationIds.push(cid);
+              index.pendingConversations[cid] = {
+                title: String(c.title || 'untitled'),
+                t: getConversationSortTime(c),
+                attempts: 0,
+                error: null,
+                source: `project:${project.id}`,
+              };
+              queuedCount++;
+            }
+          } catch (e) { console.warn(`[AC-Sync] 项目 ${project.id} 补扫失败:`, e); }
+        }
+        index.lastProjectScanAt = now;
+        await acSyncWriteIndex(platformDir, index);
+      } catch (e) { console.warn('[AC-Sync] 项目列表补扫失败:', e); }
     }
 
     // ---- 排水阶段：小批量逐条出队，每条处理后索引落盘（崩溃续传） ----
@@ -682,8 +859,7 @@
                 .then((fh) => fh.getFile()?.text?.()).catch(() => null);
               let manifestBase = null;
               if (oldManifest) { try { manifestBase = JSON.parse(oldManifest); } catch (e) { /* 重建 */ } }
-              const manifest = window.__AC_ASSETS__.applyManifest(manifestBase, cid, descriptors);
-              await acSyncWriteFile(assetsDir, manifestName, JSON.stringify(manifest, null, 2));
+              await acSyncMaterializeAssets(adapter, assetsDir, cid, references, manifestBase);
             } catch (e) { console.warn('[AC-Sync] 附件清单写入失败:', e); }
           }
           const chatTitle = getChatTitle(data, snap.title || 'untitled');

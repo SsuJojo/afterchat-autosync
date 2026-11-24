@@ -68,8 +68,8 @@ AfterChat 油猴脚本加了常驻同步模块：打开**任意 29 个已适配�
 - **平台范围（29 个，全部默认开启）**：M365 Copilot、Microsoft Copilot、腾讯 ima、Z.ai、智谱清言、DuckDuckGo、Perplexity、DeepSeek、通义千问、千问、腾讯元宝、腾讯混元、Kimi、豆包/Dola、MiniMax Agent、Google AI Studio、ChatGPT、Grok(x.com)、Grok Web、Gemini、Google AI Mode、Arena、Mistral、Sakana、Claude、Poe、Monica、StepFun Studio、StepFun Chat。要缩减范围就在同步模块的 `AC_SYNC_PLATFORMS` 数组里删对应 id。
 - **只读导出**：只读取网页对话并写 `_sync` 文件，不会在网站上创建或修改任何对话。
 - **失败与重试**：每平台的待办队列持久化在 `_sync\<平台>\_sync_index.json`，逐条处理、处理一条落一次盘，浏览器崩溃/重启后从索引续传不丢账。单条拉取失败指数退避轮内重试，跨轮累计超限（6 次）转挂起：写 `_failed\<时间>-<标题>.md` 并定时跳过 24h 后自动重试。错误会区分 401/403（需重新授权）、404（永久缺失）、429（限流），兼容旧版仅状态码文本的报错；命中站点限流（429）时本轮即停，读取 `Retry-After` 并在 30 分钟上限内静默后自动续排，期间批量收窄。转换器递归扫描 `_sync` 时会跳过所有名为 `_failed` 的目录组件，`_sync_index.json` 也按 JSON 门控自动跳过，两者都不会被摄入。有任何欠账（待办/挂起/限流）时同步锚点不推进，下一轮自动补齐。
-- **ChatGPT 附件保全**：ChatGPT 对话同步时会扫描 `image_asset_pointer`、`file_id`、estuary URL 等引用，在 `_sync\openai\_assets\<conversationId>.manifest.json` 写附件清单；URL 去掉查询参数后再落盘，不下载大文件、不改现有 Markdown。转换器扫描 `_sync` 时会跳过所有名为 `_assets` 的目录组件，清单不会被当作对话摄入。
-- **ChatGPT 归档补扫**：每 24 小时补扫一次归档会话（首次在索引里没有补扫时间时立即执行），与主增量队列共用待办但不移动主增量锚点；补扫时间记在 `_sync\openai\_sync_index.json` 的 `lastArchivedScanAt`。
+- **ChatGPT 附件保全**：ChatGPT 对话同步时会扫描 `image_asset_pointer`、`file_id`、estuary URL、data URI 等引用，尝试下载并校验二进制附件，写入 `_sync\openai\_assets\files\<sha256>.<ext>`；清单在 `_sync\openai\_assets\<conversationId>.manifest.json`，URL 去掉查询参数后再落盘，不改现有 Markdown。单资源 25 MB、单会话 200 MB；HTML 错误页和下载元数据 JSON 不会冒充附件。转换器扫描 `_sync` 时会跳过所有名为 `_assets` 的目录组件，清单和二进制都不会被当作对话摄入。
+- **ChatGPT 归档与项目补扫**：每 24 小时补扫一次归档会话和项目空间会话（首次在索引里没有补扫时间时立即执行），与主增量队列共用待办但不移动主增量锚点；补扫时间分别记在 `_sync\openai\_sync_index.json` 的 `lastArchivedScanAt`、`lastProjectScanAt`。项目会话在待办快照里带 `source: project:<id>`。
 - **重置起点(重导)**：面板里「重置起点(重导)」删锚点并清该平台的 `_sync_index.json` 与 `_failed\`，下一轮按新起点重拉；因为转换器按 URL 会话 ID + 内容去重，重导在 deja 里是零增量（repair 语义）。
 
 ## CI / 自动更新

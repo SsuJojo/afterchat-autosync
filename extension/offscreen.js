@@ -147,7 +147,14 @@ var OPS = {
   write: async function (args) {
     var stream = writables.get(args && args.token);
     if (!stream) throw new Error('无效的写入令牌');
-    await stream.write(args.content);
+    var content = args && args.content;
+    if (args && typeof args.base64 === 'string') {
+      var binary = atob(args.base64);
+      var bytes = new Uint8Array(binary.length);
+      for (var i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+      content = bytes;
+    }
+    await stream.write(content);
     return { ok: true };
   },
 

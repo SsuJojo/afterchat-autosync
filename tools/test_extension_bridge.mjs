@@ -110,7 +110,9 @@ function bridge(op, args = {}) {
       return key;
     }
     case 'write':
-      root.files.set(args.token, args.content);
+      root.files.set(args.token, typeof args.base64 === 'string'
+        ? Uint8Array.from(Buffer.from(args.base64, 'base64'))
+        : args.content);
       return { ok: true };
     case 'close':
       return { ok: true };
@@ -144,6 +146,7 @@ globals.MessageEvent = class MessageEvent {
     Object.assign(this, init);
   }
 };
+globals.atob = (value) => Buffer.from(String(value), 'base64').toString('binary');
 globals.indexedDB = {
   open() {
     const request = {};
@@ -159,6 +162,9 @@ globalThis.crypto = globalThis.crypto || { subtle: { digest: async (_alg, bytes)
   const hex = (hash >>> 0).toString(16).padStart(8, '0').repeat(8);
   return Uint8Array.from(hex.match(/../g), (part) => parseInt(part, 16));
 } } };
+if (!globalThis.TextDecoder) globalThis.TextDecoder = class TextDecoder {
+  decode(bytes) { return Buffer.from(bytes || []).toString('utf8'); }
+};
 const parseStartInput = (value) => {
   if (!value) return null;
   const ms = Number(value);
@@ -187,6 +193,7 @@ globalThis.__AC_TEST__ = {
   acSyncErrorInfo,
   acSyncParseRetryAfterMs,
   acSyncWrapOpenAiAdapter,
+  acSyncWriteBytes,
   acAssets: globalThis.window.__AC_ASSETS__,
   parseStartInput,
   acSyncRunStamp,
@@ -230,15 +237,34 @@ try {
   assert.equal(test.acSyncParseRetryAfterMs('12'), 12000);
   const baseAdapter = {
     id: 'openai',
+    async _headers() { return { authorization: 'Bearer test' }; },
     async getAllConversations() {
-      const url = new URL('https://chatgpt.com/backend-api/conversations?offset=0');
-      return [{ id: url.searchParams.get('is_archived') || 'unset' }];
+      const params = new URLSearchParams({ offset: '0', is_archived: 'false' });
+      const response = await fetch('/backend-api/conversations?' + params);
+      return [{ id: response.isArchived || 'unset' }];
     },
   };
   const wrappedAdapter = test.acSyncWrapOpenAiAdapter(baseAdapter);
   assert.equal(wrappedAdapter.__acSyncWrapped, true);
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (resource) => {
+    const url = new URL(String(resource), 'https://chatgpt.com');
+    assert.equal(url.pathname, '/backend-api/conversations');
+    return { isArchived: url.searchParams.get('is_archived'), ok: true, status: 200 };
+  };
+  const pngBytes = Uint8Array.from([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+    0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 0, 1, 0, 0, 0, 1,
+  ]);
+  const pngValidation = test.acAssets.validateAssetBytes(pngBytes, { mimeType: 'image/png', filename: 'asset-test.png' });
+  assert.equal(pngValidation.valid, true);
+  assert.equal(await test.acAssets.sha256(pngBytes), await test.acAssets.sha256(pngBytes));
   assert.equal((await wrappedAdapter.getAllConversations(null, { includeArchived: true }))[0].id, 'true');
-  assert.equal((await wrappedAdapter.getAllConversations(null, {}))[0].id, 'unset');
+  assert.equal((await wrappedAdapter.getAllConversations(null, {}))[0].id, 'false');
+  assert.equal(globalThis.fetch, originalFetch);
+  await test.acSyncWriteBytes(grokDir, 'openai/_assets/files/asset-test.png', pngBytes);
+  assert.deepEqual(root.files.get('grokcom/openai/_assets/files/asset-test.png'), pngBytes);
+  assert.equal(calls.some(([op, args]) => op === 'write' && typeof args.base64 === 'string'), true);
   const refs = await test.acAssets.discoverReferences({
     mapping: {
       n1: { message: { content: { content_type: 'image_asset_pointer', image_asset_pointer: { file_id: 'file_abc123' } } } },
