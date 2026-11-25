@@ -176,7 +176,7 @@
     return path.startsWith('files/') && !path.includes('\\') && !path.includes('/../') && !path.endsWith('/..') && !path.includes('/./');
   }
 
-  function acAssetGetCandidates(reference, options = {}) {
+  function acAssetGetCandidates(reference, _options = {}) {
     const origin = options.origin || (typeof location !== 'undefined' ? location.origin : 'https://chatgpt.com');
     const candidates = [];
     if (reference?.sourceUrl) candidates.push(reference.sourceUrl);
@@ -365,6 +365,19 @@
     }
   }
 
+  // 与 chatgpt-degrade-checker 一样，从当前 DOM 抓 estuary 访问 URL：
+  // fetch 接口返回的 file id 未必能凭空拼出可用下载 URL，页面里 img/a 的 currentSrc 才是实测可用来源。
+  function acAssetCollectDomAssetUrls() {
+    const urls = new Map();
+    if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return urls;
+    document.querySelectorAll('img[src], source[src], a[href]').forEach((element) => {
+      const value = element.currentSrc || element.src || element.href || '';
+      const fileId = acAssetExtractEstuaryFileId(value);
+      if (fileId && !urls.has(fileId)) urls.set(fileId, value);
+    });
+    return urls;
+  }
+
   function acAssetGetKind(key, semantic) {
     const text = `${key || ''} ${semantic || ''}`.toLowerCase();
     if (text.includes('image')) return 'image';
@@ -441,6 +454,7 @@
 
   async function acAssetDiscoverReferences(conversation, options = {}) {
     const origin = options.origin || (typeof location !== 'undefined' ? location.origin : 'https://chatgpt.com');
+    const domUrls = acAssetCollectDomAssetUrls();
     const references = [];
     const seen = new Set();
     const visited = new WeakSet();
@@ -488,6 +502,7 @@
       seen.add(dedupeKey);
       const fallbackName = normalized.fileId || 'download';
       const metadata = normalized.fileId ? metadataByFileId.get(normalized.fileId) : null;
+      const domUrl = normalized.fileId ? domUrls.get(normalized.fileId) : null;
       let filename = context.filename || metadata?.filename || acAssetGetFilename(normalized.sourceValue, fallbackName);
       if (metadata?.filename && acAssetExtensionFromName(metadata.filename) && !acAssetExtensionFromName(filename)) {
         filename = metadata.filename;
@@ -496,7 +511,7 @@
       references.push({
         sourceKey,
         sourceValue: normalized.sourceValue,
-        sourceUrl: normalized.sourceUrl || null,
+        sourceUrl: normalized.sourceUrl || domUrl || null,
         redactedSource: normalized.sourceUrl ? acAssetRedactUrl(normalized.sourceUrl, origin) : null,
         fileId: normalized.fileId || null,
         pointer: normalized.pointer || null,
@@ -555,6 +570,11 @@
     };
 
     await visit(conversation, '', { key: '', semantic: false, filename: null, mimeType: null }, 0);
+    references.forEach((reference) => {
+      if (!reference.fileId || reference.sourceUrl) return;
+      const domUrl = domUrls.get(reference.fileId);
+      if (domUrl) reference.sourceUrl = domUrl;
+    });
     return references;
   }
 
@@ -632,6 +652,7 @@
     normalizeMime: acAssetNormalizeMime,
     sanitizeFilename: acAssetSanitizeFilename,
     getFileIdFromValue: acAssetGetFileIdFromValue,
+    collectDomAssetUrls: acAssetCollectDomAssetUrls,
     formatFromMime: (value) => AC_MIME_FORMATS[acAssetNormalizeMime(value, '')] || null,
   };
 

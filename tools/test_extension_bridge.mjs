@@ -200,6 +200,7 @@ globalThis.__AC_TEST__ = {
   acSyncParseRetryAfterMs,
   acSyncWrapOpenAiAdapter,
   acSyncWriteBytes,
+  acSyncMaterializeAssets,
   acAssets: globalThis.window.__AC_ASSETS__,
   parseStartInput,
   acSyncRunStamp,
@@ -273,6 +274,30 @@ try {
   const pngValidation = test.acAssets.validateAssetBytes(pngBytes, { mimeType: 'image/png', filename: 'asset-test.png' });
   assert.equal(pngValidation.valid, true);
   assert.equal(await test.acAssets.sha256(pngBytes), await test.acAssets.sha256(pngBytes));
+  const materializeDir = await grokDir.getDirectoryHandle('_assets', { create: true });
+  const pngBase64 = Buffer.from(pngBytes).toString('base64');
+  await test.acSyncMaterializeAssets(
+    { id: 'openai' },
+    materializeDir,
+    'conv-materialized',
+    [{
+      sourceKey: 'data:png-materialize-test',
+      sourceValue: `data:image/png;base64,${pngBase64}`,
+      sourceUrl: `data:image/png;base64,${pngBase64}`,
+      fileId: null,
+      pointer: null,
+      jsonPath: '/test/png',
+      filename: 'asset-materialize.png',
+      mimeType: 'image/png',
+      kind: 'image',
+    }],
+    null
+  );
+  const materializedHandle = await materializeDir.getFileHandle('conv-materialized.manifest.json', { create: false });
+  const materialized = JSON.parse(await (await materializedHandle.getFile()).text());
+  assert.equal(materialized.statistics.assetCount, 1);
+  assert.equal(materialized.statistics.availableCount, 1);
+  assert.equal(Object.values(materialized.assets)[0].status, 'available');
   assert.equal((await wrappedAdapter.getAllConversations(null, { includeArchived: true }))[0].id, 'true');
   assert.equal((await wrappedAdapter.getAllConversations(null, {}))[0].id, 'false');
   assert.equal(globalThis.fetch, originalFetch);

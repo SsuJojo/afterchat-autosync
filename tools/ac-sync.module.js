@@ -33,7 +33,7 @@
   const AC_SYNC_VISIBLE_DEBOUNCE = 60 * 1000;         // 回前台触发防抖 60s
   const AC_SYNC_INDEX_NAME = '_sync_index.json';      // 每平台持久化索引：待办队列/已导出登记（崩溃可续传）
   const AC_SYNC_RAW_DIR = '_raw';                     // 原生 JSON 旁路目录（不进 deja）
-  const AC_SYNC_INDEX_VERSION = 5;                    // v5: rawBackfilled 记录原生 JSON 已补齐
+  const AC_SYNC_INDEX_VERSION = 6;                    // v6: assetRepaired 记录老 manifest 附件补扫
   const AC_SYNC_429_BACKOFF = 30 * 60 * 1000;         // 命中限流后的平台静默期
   const AC_SYNC_IN_ROUND_RETRIES = 2;                 // 单条轮内限流重试次数
   const AC_SYNC_RETRY_BASE = 5 * 1000;                // 单条重试退避基数
@@ -45,6 +45,7 @@
   const AC_SYNC_EXPORTED_CAP = 2000;                  // 已导出登记上限（防索引无限膨胀）
   const AC_SYNC_ARCHIVE_SCAN_INTERVAL = 24 * 60 * 60 * 1000; // ChatGPT 归档补扫：24h 一次
   const AC_SYNC_PROJECT_SCAN_INTERVAL = 24 * 60 * 60 * 1000; // ChatGPT 项目补扫：24h 一次
+  const AC_SYNC_ASSET_REPAIR_INTERVAL = 24 * 60 * 60 * 1000; // 老 manifest 附件补扫：24h 一次
 
   // 上游 sanitizeFilename 只过滤 ASCII 控制字符；FSA/Windows 还会拒绝代理项、保留名和尾点空格。
   function acSyncSanitizeFsName(value, maxLen = 80) {
@@ -421,8 +422,13 @@
     const headers = adapter?._headers
       ? await adapter._headers().catch(() => ({}))
       : {};
+    // chatgpt-degrade-checker 的成功经验：同站资源带 Bearer + oai-device-id，
+    // 否则 estuary / files 下载接口很容易只返回登录页或 401。
+    if (adapter?.id === 'openai' && typeof document !== 'undefined') {
+      const deviceId = String(document.cookie || '').match(/oai-did=([^;]+)/)?.[1];
+      if (deviceId) headers['oai-device-id'] = deviceId;
+    }
     const manifestBase = api.applyManifest(manifest, conversationId, []);
-    const descriptors = Object.values(manifestBase.assets || {});
     const sourceByAssetId = new Map();
     const freshDescriptors = api.buildDescriptors(references);
     for (let index = 0; index < freshDescriptors.length; index += 1) {
@@ -430,8 +436,12 @@
       sourceByAssetId.set(assetId, references[index]);
       if (!manifestBase.assets[assetId]) manifestBase.assets[assetId] = freshDescriptors[index];
     }
+    // 新建 manifest 时 freshDescriptors 还没进 manifestBase；必须从合并后的完整集合下载，
+    // 否则第一次只写 discovered 状态，之后这条会话不再同步，附件永远不会落盘。
+    const descriptors = Object.values(manifestBase.assets || {});
     const totalLimit = api.DEFAULT_LIMITS.maxTotalBytes;
     let total = 0;
+    const sourceResults = new Map();
     for (const descriptor of descriptors) {
       if (!api.isSafeAssetPath(descriptor.path)) continue;
       if (descriptor.status === 'available') {
@@ -446,21 +456,24 @@
       }
       const reference = sourceByAssetId.get(descriptor.assetId);
       if (!reference) continue;
-      let result = null;
-      const candidates = api.getAssetCandidates(reference, { origin });
-      for (const candidate of candidates) {
-        if (candidate.startsWith('data:')) {
-          result = await api.fetchAsset(reference, null, { origin });
-        } else {
-          const parsed = new URL(candidate, origin);
-          const sameOrigin = parsed.origin === origin;
-          result = await api.fetchAsset(reference, (url) => fetch(String(url), {
-            headers: sameOrigin ? headers : undefined,
-            credentials: sameOrigin ? 'include' : 'omit',
-          }), { origin });
-          if (result?.status === 'rate-limit' || result?.status === 'unauthorized') break;
+      let result = sourceResults.get(reference.sourceKey);
+      if (!result) {
+        const candidates = api.getAssetCandidates(reference, { origin });
+        for (const candidate of candidates) {
+          if (candidate.startsWith('data:')) {
+            result = await api.fetchAsset(reference, null, { origin });
+          } else {
+            const parsed = new URL(candidate, origin);
+            const sameOrigin = parsed.origin === origin;
+            result = await api.fetchAsset(reference, (url) => fetch(String(url), {
+              headers: sameOrigin ? headers : undefined,
+              credentials: sameOrigin ? 'include' : 'omit',
+            }), { origin });
+            if (result?.status === 'rate-limit' || result?.status === 'unauthorized') break;
+          }
+          if (result?.status === 'available' && result.bytes) break;
         }
-        if (result?.status === 'available' && result.bytes) break;
+        sourceResults.set(reference.sourceKey, result);
       }
       if (result?.status === 'unauthorized' || result?.status === 'rate-limit') break;
       const size = result?.bytes?.byteLength || 0;
@@ -480,6 +493,61 @@
     }
     const finalManifest = api.applyManifest(manifestBase, conversationId, descriptors);
     await acSyncWriteFile(assetsDir, `${conversationId}.manifest.json`, JSON.stringify(finalManifest, null, 2));
+  }
+
+  // 修复旧版“只写 discovered manifest、没下载附件”的会话：
+  // 从已补拉的 _raw/<cid>.json 重新发现引用，再走同一套下载/校验/落盘流程。
+  async function acSyncRepairAssetsFromRaw(platformDir, index, adapter) {
+    const api = window.__AC_ASSETS__;
+    if (adapter?.id !== 'openai' || !api?.discoverReferences) return 0;
+    if (Number(index.backoffUntil) > Date.now()) return 0;
+    const rawDir = await platformDir.getDirectoryHandle(AC_SYNC_RAW_DIR, { create: false }).catch(() => null);
+    const assetsDir = await platformDir.getDirectoryHandle('_assets', { create: false }).catch(() => null);
+    if (!rawDir || !assetsDir) return 0;
+    let repaired = 0;
+    for (const cid of Object.keys(index.exportedConversations || {})) {
+      const previous = index.assetRepaired[cid];
+      if (previous && previous.missing === 0) continue;
+      if (previous && previous.missing === 0 && Date.now() - Number(previous.at || 0) < AC_SYNC_ASSET_REPAIR_INTERVAL) continue;
+      const filename = acSyncRawFilename(cid);
+      const manifestName = `${cid}.manifest.json`;
+      const rawText = await rawDir.getFileHandle(filename, { create: false })
+        .then((fh) => fh.getFile()?.text?.()).catch(() => null);
+      const manifestText = await assetsDir.getFileHandle(manifestName, { create: false })
+        .then((fh) => fh.getFile()?.text?.()).catch(() => null);
+      if (!rawText || !manifestText) continue;
+      let manifest = null;
+      try { manifest = JSON.parse(manifestText); } catch (e) { continue; }
+      const pendingAssets = Object.values(manifest?.assets || {})
+        .filter((asset) => asset?.status !== 'available');
+      if (!pendingAssets.length) {
+        index.assetRepaired[cid] = { at: Date.now(), missing: 0 };
+        await acSyncWriteIndex(platformDir, index);
+        continue;
+      }
+      let conversation = null;
+      try { conversation = JSON.parse(rawText); } catch (e) { continue; }
+      const references = await api.discoverReferences(conversation, { origin: globalThis.location?.origin || 'https://chatgpt.com' });
+      if (!references.length) {
+        // 原生 JSON 里确实没有可下载引用；清掉旧 discovered 占位，避免下轮重复扫。
+        index.assetRepaired[cid] = { at: Date.now(), missing: 0 };
+        await acSyncWriteIndex(platformDir, index);
+        await acSyncWriteFile(assetsDir, manifestName, JSON.stringify(api.applyManifest(manifest, cid, []), null, 2));
+        continue;
+      }
+      await acSyncMaterializeAssets(adapter, assetsDir, cid, references, manifest);
+      const finalText = await assetsDir.getFileHandle(manifestName, { create: false })
+        .then((fh) => fh.getFile()?.text?.()).catch(() => null);
+      let finalManifest = null;
+      try { finalManifest = JSON.parse(finalText); } catch (e) { finalManifest = null; }
+      const missing = Object.values(finalManifest?.assets || {})
+        .filter((asset) => asset?.status !== 'available').length;
+      index.assetRepaired[cid] = { at: Date.now(), missing };
+      repaired++;
+      await acSyncWriteIndex(platformDir, index);
+      if (Number(index.backoffUntil) > Date.now()) break;
+    }
+    return repaired;
   }
 
   function acSyncRunStamp(ms) {
@@ -506,6 +574,7 @@
       pendingConversations: {},
       poison: {},
       rawBackfilled: {},
+      assetRepaired: {},
       backoffUntil: 0,
       recent429Count: 0,
       last429At: 0,
@@ -529,6 +598,7 @@
     if (raw.pendingConversations && typeof raw.pendingConversations === 'object') idx.pendingConversations = raw.pendingConversations;
     if (raw.poison && typeof raw.poison === 'object') idx.poison = raw.poison;
     if (raw.rawBackfilled && typeof raw.rawBackfilled === 'object') idx.rawBackfilled = raw.rawBackfilled;
+    if (raw.assetRepaired && typeof raw.assetRepaired === 'object') idx.assetRepaired = raw.assetRepaired;
     const n = Number(raw.backoffUntil); if (Number.isFinite(n)) idx.backoffUntil = n;
     const r = Number(raw.recent429Count); if (Number.isFinite(r)) idx.recent429Count = Math.max(0, Math.floor(r));
     const l = Number(raw.last429At); if (Number.isFinite(l)) idx.last429At = l;
@@ -772,6 +842,7 @@
     const index = await acSyncReadIndex(platformDir, id);
     await acSyncUpgradeExportedFiles(platformDir, index);
     if (Number(index.backoffUntil) <= Date.now()) await acSyncBackfillRaw(platformDir, index, adapter);
+    if (Number(index.backoffUntil) <= Date.now()) await acSyncRepairAssetsFromRaw(platformDir, index, adapter);
 
     // 平台限流静默期未到：本轮整轮跳过（队列保留，到期自动续）
     if (Number(index.backoffUntil) > Date.now()) {

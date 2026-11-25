@@ -129,6 +129,7 @@ if mod:
     check("asset module: manifest", "createManifest" in assets_mod and "applyManifest" in assets_mod)
     check("asset module: binary fetch and validation",
           "fetchAsset" in assets_mod and "validateAssetBytes" in assets_mod and "detectAssetFormat" in assets_mod)
+    check("asset module: DOM estuary URL recovery", "collectDomAssetUrls" in assets_mod)
 
 patch = text(PATCH) or ""
 if patch:
