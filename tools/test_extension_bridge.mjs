@@ -34,7 +34,13 @@ class NodeDirectoryHandle {
       if (!options.create) throw new Error(`文件不存在: ${name}`);
       this.root.files.set(childPath.join('/'), '');
     }
-    return { name, kind: 'file', __path: childPath, __root: this.root };
+    return {
+      name,
+      kind: 'file',
+      __path: childPath,
+      __root: this.root,
+      getFile: async () => ({ text: async () => String(this.root.files.get(childPath.join('/')) ?? '') }),
+    };
   }
 
   async removeEntry(name) {
@@ -197,6 +203,7 @@ globalThis.__AC_TEST__ = {
   acAssets: globalThis.window.__AC_ASSETS__,
   parseStartInput,
   acSyncRunStamp,
+  acSyncWriteRawJson,
 };
 acSyncExtensionMode = true;
 `;
@@ -222,6 +229,13 @@ try {
     ''
   );
   root.files.delete('grokcom/probe.md');
+  const rawName = await test.acSyncWriteRawJson(grokDir, 'conv-raw-1', { mapping: { node: { message: '完整原生 JSON' } } });
+  assert.equal(rawName, 'conv-raw-1.json');
+  const rawDirHandle = await grokDir.getDirectoryHandle('_raw', { create: false });
+  const rawFileHandle = await rawDirHandle.getFileHandle(rawName, { create: false });
+  const rawFile = await rawFileHandle.getFile();
+  const rawText = await rawFile.text();
+  assert.deepEqual(JSON.parse(rawText), { mapping: { node: { message: '完整原生 JSON' } } });
   assert.equal(
     test.acSyncConversationIdFromUrl(url),
     '84c59435-67e4-4d06-ae91-aeb0aece7c85'

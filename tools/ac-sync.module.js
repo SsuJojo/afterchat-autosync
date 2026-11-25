@@ -32,7 +32,8 @@
   const AC_SYNC_MAX_BACKOFF = 60 * 60 * 1000;         // 连续失败退避上限 60min
   const AC_SYNC_VISIBLE_DEBOUNCE = 60 * 1000;         // 回前台触发防抖 60s
   const AC_SYNC_INDEX_NAME = '_sync_index.json';      // 每平台持久化索引：待办队列/已导出登记（崩溃可续传）
-  const AC_SYNC_INDEX_VERSION = 4;
+  const AC_SYNC_RAW_DIR = '_raw';                     // 原生 JSON 旁路目录（不进 deja）
+  const AC_SYNC_INDEX_VERSION = 5;                    // v5: rawBackfilled 记录原生 JSON 已补齐
   const AC_SYNC_429_BACKOFF = 30 * 60 * 1000;         // 命中限流后的平台静默期
   const AC_SYNC_IN_ROUND_RETRIES = 2;                 // 单条轮内限流重试次数
   const AC_SYNC_RETRY_BASE = 5 * 1000;                // 单条重试退避基数
@@ -397,6 +398,22 @@
     }
   }
 
+  // 原生 JSON 旁路：Markdown 是检索派生层，raw JSON 才是事实源。
+  // ChatGPT 的 detail 就是 /backend-api/conversation/<id> 的完整响应体；
+  // 其他平台保存 adapter 返回的详情对象（通常仍比 Markdown 多很多字段）。
+  // 写在 Markdown 之前：raw 失败则该条整体失败重试，不会只留下有损 MD。
+  function acSyncRawFilename(cid) {
+    return `${acSyncSanitizeFsName(String(cid || 'untitled'), 180)}.json`;
+  }
+
+  async function acSyncWriteRawJson(platformDir, cid, data) {
+    if (data === undefined || data === null) throw new Error('详情为空，无法写入原始 JSON');
+    const rawDir = await platformDir.getDirectoryHandle(AC_SYNC_RAW_DIR, { create: true });
+    const filename = acSyncRawFilename(cid);
+    await acSyncWriteFile(rawDir, filename, JSON.stringify(data, null, 2));
+    return filename;
+  }
+
   async function acSyncMaterializeAssets(adapter, assetsDir, conversationId, references, manifest) {
     const api = window.__AC_ASSETS__;
     if (!api?.buildDescriptors || !api?.applyManifest || !api?.getAssetCandidates || !api?.fetchAsset || !api?.validateAssetBytes) return;
@@ -488,6 +505,7 @@
       pendingConversationIds: [],
       pendingConversations: {},
       poison: {},
+      rawBackfilled: {},
       backoffUntil: 0,
       recent429Count: 0,
       last429At: 0,
@@ -510,6 +528,7 @@
     if (Array.isArray(raw.pendingConversationIds)) idx.pendingConversationIds = raw.pendingConversationIds.filter((s) => typeof s === 'string' && s);
     if (raw.pendingConversations && typeof raw.pendingConversations === 'object') idx.pendingConversations = raw.pendingConversations;
     if (raw.poison && typeof raw.poison === 'object') idx.poison = raw.poison;
+    if (raw.rawBackfilled && typeof raw.rawBackfilled === 'object') idx.rawBackfilled = raw.rawBackfilled;
     const n = Number(raw.backoffUntil); if (Number.isFinite(n)) idx.backoffUntil = n;
     const r = Number(raw.recent429Count); if (Number.isFinite(r)) idx.recent429Count = Math.max(0, Math.floor(r));
     const l = Number(raw.last429At); if (Number.isFinite(l)) idx.last429At = l;
@@ -600,8 +619,50 @@
         if (i >= 0) index.exportedFilenames.splice(i, 1);
       }
     }
-    index.v = 4;
+    index.v = Math.max(Number(index.v) || 0, 4);
     await acSyncWriteIndex(platformDir, index);
+  }
+
+  // v4 之前只写 Markdown；升级后为已登记会话补拉一次详情写 _raw。
+  // 补拉失败不删除已导出登记、不推进锚点以外语义，下一轮/下一天自动再试。
+  async function acSyncBackfillRaw(platformDir, index, adapter) {
+    if (Number(index.v) >= AC_SYNC_INDEX_VERSION) return 0;
+    const rawDir = await platformDir.getDirectoryHandle(AC_SYNC_RAW_DIR, { create: true });
+    let written = 0;
+    for (const cid of Object.keys(index.exportedConversations || {})) {
+      if (index.rawBackfilled[cid]) continue;
+      const filename = acSyncRawFilename(cid);
+      const existing = await rawDir.getFileHandle(filename, { create: false }).catch(() => null);
+      if (existing) {
+        index.rawBackfilled[cid] = Date.now();
+        written++;
+        continue;
+      }
+      try {
+        const data = await adapter.getConversationDetails(cid);
+        if (data?.empty !== true) await acSyncWriteRawJson(platformDir, cid, data);
+        index.rawBackfilled[cid] = Date.now();
+        written++;
+      } catch (err) {
+        const info = acSyncErrorInfo(err);
+        if (info.kind === 'rate-limit') {
+          index.backoffUntil = Date.now() + Math.min(info.retryAfterMs ?? AC_SYNC_429_BACKOFF, AC_SYNC_429_BACKOFF);
+          break;
+        }
+        if (!info.retryable) {
+          index.rawBackfilled[cid] = { skipped: info.kind, at: Date.now(), error: info.message.substring(0, 300) };
+          written++;
+        }
+      }
+      await acSyncWriteIndex(platformDir, index);
+    }
+    const allDone = Object.keys(index.exportedConversations || {})
+      .every((cid) => Boolean(index.rawBackfilled[cid]));
+    if (allDone && Number(index.v) < AC_SYNC_INDEX_VERSION) {
+      index.v = AC_SYNC_INDEX_VERSION;
+      await acSyncWriteIndex(platformDir, index);
+    }
+    return written;
   }
 
   // Markdown 的 URL 是平台会话链接；只要能从链接里取出稳定 ID，就能对上索引键。
@@ -710,6 +771,7 @@
     const platformDir = await rootHandle.getDirectoryHandle(id, { create: true });
     const index = await acSyncReadIndex(platformDir, id);
     await acSyncUpgradeExportedFiles(platformDir, index);
+    if (Number(index.backoffUntil) <= Date.now()) await acSyncBackfillRaw(platformDir, index, adapter);
 
     // 平台限流静默期未到：本轮整轮跳过（队列保留，到期自动续）
     if (Number(index.backoffUntil) > Date.now()) {
@@ -857,6 +919,7 @@
       for (let attempt = 0; attempt <= AC_SYNC_IN_ROUND_RETRIES; attempt++) {
         try {
           const data = await adapter.getConversationDetails(cid);
+          await acSyncWriteRawJson(platformDir, cid, data);
           if (data?.empty === true) {
             ok = true;
             break;

@@ -773,13 +773,14 @@ def main():
         items = []
         try:
             for dirpath, dirnames, filenames in os.walk(root):
-                # _failed 目录里的文件没有有效 AfterChat 元数据，绝不摄入
-                dirnames[:] = [d for d in dirnames if d not in ("_failed", "_assets")]
+                # _failed 没有有效元数据；_assets / _raw 是旁路数据，绝不摄入
+                dirnames[:] = [d for d in dirnames if d not in ("_failed", "_assets", "_raw")]
                 for fn in filenames:
                     if not fn.lower().endswith((".zip", ".json", ".md")):
                         continue
                     full = os.path.join(dirpath, fn)
-                    if "_failed" in os.path.relpath(full, root).split(os.sep)[:-1]:
+                    parts = os.path.relpath(full, root).split(os.sep)[:-1]
+                    if any(p in ("_failed", "_assets", "_raw") for p in parts):
                         continue
                     if os.path.isfile(full):
                         items.append((os.path.getmtime(full), full))
