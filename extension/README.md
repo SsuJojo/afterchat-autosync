@@ -5,7 +5,7 @@
 1. 在仓库根目录生成页面脚本（尚未包含在仓库里）：
 
    ```bash
-   python -X utf8 tools/patch_afterchat.py --version-tag 1.24.2
+   python -X utf8 tools/patch_afterchat.py --version-tag 1.24.3
    python -X utf8 tools/build_extension.py --sync-version
    ```
 

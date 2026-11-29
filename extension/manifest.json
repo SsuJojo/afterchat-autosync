@@ -1,9 +1,13 @@
 {
   "manifest_version": 3,
   "name": "AfterChat AutoSync Console",
-  "version": "1.24.2",
+  "version": "1.24.3",
   "description": "一次选择同步目录，供全部 AfterChat 站点共用，并提供已同步聊天控制台。",
-  "permissions": ["storage", "scripting", "offscreen"],
+  "permissions": [
+    "storage",
+    "scripting",
+    "offscreen"
+  ],
   "host_permissions": [
     "https://chatgpt.com/*",
     "https://claude.ai/*",
@@ -92,7 +96,9 @@
       ],
       "run_at": "document_idle",
       "all_frames": false,
-      "js": ["page-bridge.js"],
+      "js": [
+        "page-bridge.js"
+      ],
       "world": "MAIN"
     },
     {
@@ -136,7 +142,9 @@
       ],
       "run_at": "document_idle",
       "all_frames": false,
-      "js": ["patched.user.js"],
+      "js": [
+        "patched.user.js"
+      ],
       "world": "MAIN"
     },
     {
@@ -180,7 +188,9 @@
       ],
       "run_at": "document_idle",
       "all_frames": false,
-      "js": ["content-bridge.js"]
+      "js": [
+        "content-bridge.js"
+      ]
     }
   ]
 }
