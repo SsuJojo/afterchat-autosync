@@ -94,6 +94,15 @@
     }
     .platform-row .counts { color: var(--muted); font-variant-numeric: tabular-nums; }
     #status { margin-top: 10px; color: var(--danger); min-height: 1em; font-size: 12px; }
+    .update-card { border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; background: var(--panel); }
+    .update-card.hidden { display: none; }
+    .update-card .update-head { display: flex; align-items: center; gap: 8px; }
+    .update-card .update-head strong { flex: 1; font-size: 12px; }
+    .update-card .update-msg { margin: 6px 0 8px; font-size: 12px; color: var(--muted); }
+    .update-card .update-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+    .update-card a { color: var(--accent); text-decoration: none; }
+    .update-card.error { border-color: var(--danger); }
+    .update-card.error .update-msg { color: var(--danger); }
     #detail { position: fixed; inset: 0; background: rgba(0,0,0,.45); display: flex; align-items: center; justify-content: center; padding: 16px; }
     #detail.hidden { display: none; }
     .detail-card { width: 100%; max-height: 90vh; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; display: flex; flex-direction: column; }
@@ -112,6 +121,36 @@
   </header>
 
   <main>
+    <section id="updateSection" class="update-card hidden">
+      <div class="update-head">
+        <strong id="updateTitle">发现新版本</strong>
+        <button id="checkUpdateBtn" type="button">检查更新</button>
+      </div>
+      <div id="updateMsg" class="update-msg"></div>
+      <div class="update-actions">
+        <a id="updateGuideLink" href="#" target="_blank" rel="noopener">查看更新方法</a>
+        <a id="updateReleaseLink" href="#" target="_blank" rel="noopener">Release 页面</a>
+        <a id="updateZipLink" href="#" target="_blank" rel="noopener" class="hidden">下载扩展 zip</a>
+        <button id="dismissUpdateBtn" type="button">忽略</button>
+      </div>
+    </section>
+
+    <section id="versionSection">
+      <h2>版本</h2>
+      <div class="platform-row">
+        <span>当前扩展版本</span>
+        <span id="currentVersion" class="counts">—</span>
+      </div>
+      <div class="platform-row hidden" id="latestVersionRow">
+        <span>最新版本</span>
+        <span id="latestVersion" class="counts">—</span>
+      </div>
+      <div class="platform-row hidden" id="checkedAtRow">
+        <span>上次检查</span>
+        <span id="checkedAt" class="counts">—</span>
+      </div>
+    </section>
+
     <section>
       <h2>最近聊天</h2>
       <table>

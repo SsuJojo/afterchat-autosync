@@ -6,9 +6,12 @@
   "permissions": [
     "storage",
     "scripting",
-    "offscreen"
+    "offscreen",
+    "alarms",
+    "notifications"
   ],
   "host_permissions": [
+    "https://api.github.com/*",
     "https://chatgpt.com/*",
     "https://claude.ai/*",
     "https://claude.com/*",

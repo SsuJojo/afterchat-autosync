@@ -164,6 +164,11 @@ if rd:
     check("README: no daily Downloads scan", "--with-downloads" in rd)
     check("README: all-platform scope", "29 个" in rd and "全面" in rd)
     check("README: extension console", "MV3 扩展" in rd and "控制台" in rd)
+    check("README: install guide link", "INSTALL.md" in rd and "AI Agent" in rd)
+    install_doc = text(os.path.join(BASE, "INSTALL.md")) or ""
+    check("INSTALL: manual install", "手动安装" in install_doc and "加载解压缩的扩展" in install_doc)
+    check("INSTALL: AI agent install", "AI Agent" in install_doc)
+    check("INSTALL: update steps", "更新扩展" in install_doc and "重新加载" in install_doc)
 
 if os.path.isfile(OUT):
     out = text(OUT) or ""
@@ -198,6 +203,11 @@ if os.path.isfile(EXT_MANIFEST):
         m = json.loads(mf)
         check("extension: MV3", m.get("manifest_version") == 3)
         check("extension: offscreen permission", "offscreen" in m.get("permissions", []))
+        check("extension: update-check permissions",
+              "alarms" in m.get("permissions", []) and
+              "notifications" in m.get("permissions", []))
+        check("extension: GitHub API host permission",
+              "https://api.github.com/*" in m.get("host_permissions", []))
         try:
             release = json.loads(text(VERSION_FILE) or "{}").get("release")
         except Exception:
@@ -228,6 +238,10 @@ for label, path, needles in (
       ("args.base64", "new Uint8Array")),
     ("page bridge API", EXT_PAGE_BRIDGE, ("__AC_SYNC_EXT_CALL__", "__acSyncExtReq")),
     ("content bridge relay", EXT_CONTENT_BRIDGE, ("chrome.runtime.sendMessage", "__acSyncExtRootChanged")),
+    ("background update check", EXT_BACKGROUND,
+      ("releases/latest", "chrome.alarms.create", "setBadgeText", "getUpdateState", "checkUpdate")),
+    ("console update UI", os.path.join(EXT_DIR, "console.js"),
+      ("getUpdateState", "checkUpdateBtn", "发现新版本", "查看更新方法")),
 ):
     body = text(path) or ""
     check("extension: " + label, all(n in body for n in needles))

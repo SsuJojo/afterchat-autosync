@@ -20,6 +20,19 @@ var $detail = document.getElementById('detail');
 var $detailTitle = document.getElementById('detailTitle');
 var $detailBody = document.getElementById('detailBody');
 var $detailClose = document.getElementById('detailClose');
+var $updateSection = document.getElementById('updateSection');
+var $updateTitle = document.getElementById('updateTitle');
+var $updateMsg = document.getElementById('updateMsg');
+var $checkUpdateBtn = document.getElementById('checkUpdateBtn');
+var $dismissUpdateBtn = document.getElementById('dismissUpdateBtn');
+var $updateGuideLink = document.getElementById('updateGuideLink');
+var $updateReleaseLink = document.getElementById('updateReleaseLink');
+var $updateZipLink = document.getElementById('updateZipLink');
+var $currentVersion = document.getElementById('currentVersion');
+var $latestVersion = document.getElementById('latestVersion');
+var $latestVersionRow = document.getElementById('latestVersionRow');
+var $checkedAt = document.getElementById('checkedAt');
+var $checkedAtRow = document.getElementById('checkedAtRow');
 
 /* ------------------------------------------------------------------ */
 /* IndexedDB — same database/store as background.js                    */
@@ -81,6 +94,91 @@ function broadcastRootChanged() {
     });
   });
 }
+
+/* ------------------------------------------------------------------ */
+/* Update check                                                        */
+/* ------------------------------------------------------------------ */
+
+function formatTime(iso) {
+  if (!iso) return '—';
+  var d = new Date(iso);
+  if (isNaN(d.getTime())) return String(iso);
+  return d.toLocaleString('zh-CN', { hour12: false });
+}
+
+function renderUpdate(payload, forceShow) {
+  var info = (payload && payload.state) || {};
+  var guideUrl = (payload && payload.guideUrl) || 'https://github.com/SsuJojo/afterchat-autosync/blob/main/INSTALL.md#更新扩展';
+  var pageUrl = (payload && payload.pageUrl) || 'https://github.com/SsuJojo/afterchat-autosync/releases/latest';
+
+  $currentVersion.textContent = info.current || '—';
+  $latestVersion.textContent = info.latest || '—';
+  $latestVersionRow.classList.toggle('hidden', !info.latest);
+  $checkedAt.textContent = formatTime(info.checkedAt);
+  $checkedAtRow.classList.toggle('hidden', !info.checkedAt);
+
+  $updateGuideLink.href = guideUrl;
+  $updateReleaseLink.href = pageUrl;
+  if (info.zipUrl) {
+    $updateZipLink.href = info.zipUrl;
+    $updateZipLink.classList.remove('hidden');
+  } else {
+    $updateZipLink.classList.add('hidden');
+  }
+
+  var show = false;
+  $updateSection.classList.remove('error');
+  if (info.ok === false) {
+    $updateTitle.textContent = '更新检查失败';
+    $updateMsg.textContent = info.error || '无法连接 GitHub，稍后会自动重试。';
+    show = true;
+    $updateSection.classList.add('error');
+  } else if (info.newer) {
+    $updateTitle.textContent = '发现新版本 ' + (info.latest || '');
+    $updateMsg.textContent = '当前 ' + (info.current || '—') + '。手动加载的扩展不会自动更新，按「查看更新方法」操作。';
+    show = true;
+  } else if (forceShow) {
+    $updateTitle.textContent = '已是最新版本';
+    $updateMsg.textContent = info.latest ? ('当前 ' + info.current + '，最新 ' + info.latest + '。') : '暂无可用更新信息。';
+    show = true;
+  }
+  $updateSection.classList.toggle('hidden', !show);
+}
+
+async function refreshUpdateState(forceShow) {
+  try {
+    var payload = await sendOp('getUpdateState');
+    renderUpdate(payload, forceShow);
+  } catch (e) {
+    /* update check is auxiliary — never block the console */
+  }
+}
+
+async function manualUpdateCheck() {
+  $checkUpdateBtn.disabled = true;
+  $updateTitle.textContent = '正在检查…';
+  $updateSection.classList.remove('hidden', 'error');
+  try {
+    var payload = await sendOp('checkUpdate');
+    renderUpdate(payload, true);
+  } catch (e) {
+    $updateTitle.textContent = '更新检查失败';
+    $updateMsg.textContent = String((e && e.message) || e);
+    $updateSection.classList.add('error');
+  } finally {
+    $checkUpdateBtn.disabled = false;
+  }
+}
+
+async function dismissUpdate() {
+  try {
+    await sendOp('dismissUpdate');
+  } catch (e) { /* ignore */ }
+  $updateSection.classList.add('hidden');
+}
+
+$checkUpdateBtn.addEventListener('click', manualUpdateCheck);
+$dismissUpdateBtn.addEventListener('click', dismissUpdate);
 
 /* ------------------------------------------------------------------ */
 /* Rendering                                                           */
@@ -237,4 +335,6 @@ async function pickDirectory() {
 
 $pickBtn.addEventListener('click', pickDirectory);
 refresh();
+refreshUpdateState(false);
 setInterval(refresh, 15000);
+setInterval(function () { refreshUpdateState(false); }, 300000);
