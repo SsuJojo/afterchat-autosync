@@ -50,18 +50,19 @@ node tools/test_extension_bridge.mjs
 
 ## 版本与发版约定
 
-- `version.json.upstream`：上游 AfterChat 版本；`version.json.release`：本仓发布版本。两者独立。
-- `release` 可为完整版本（如 `1.24.3`）或上游跟随后缀（如 `1.24.3-ac1`）。tag 必须严格等于 `v<release>`，否则 `release.yml` 校验失败。
-- `--version-tag` 传 release 的 `-acN` 后缀或完整版本号；`patch_afterchat.py` 幂等写入 `@version`。`verify_autosync.py` 同时接受纯数字和 `-acN`。
+- `version.json.upstream`：上游 AfterChat 版本；`version.json.release`：本仓发布版本。
+- **发布版本 = 上游 patch + 1**（`1.25.1 → 1.25.2`），由 `tools/sync_upstream.py:release_from_upstream()` 计算；不再使用 `-acN` 后缀。tag 必须严格等于 `v<release>`，否则 `release.yml` 校验失败。
+- `--version-tag` 传完整版本号；`patch_afterchat.py` 幂等写入 `@version`。`verify_autosync.py` 同时接受纯数字和 `-acN`（兼容旧产物）。
 - `build_extension.py --sync-version` 把 `release` 的数字核心写进 manifest；Chrome 扩展版本不接受后缀。
 - 三种发版触发：推 `v*` tag；`workflow_dispatch`（`release: true`）；`upstream` 工作流检测到上游变更自动 commit + tag + push。
+- `upstream.yml` 在 commit 前跑完整构建校验；rebase 冲突或 tag 已存在时**直接报错 exit 1**，不静默跳过。
 - **发版（改版本号、推分支/tag、创建 Release、写发布说明正文）必须先取得用户明确确认**。代码任务验证通过后可以本地英文 commit；默认不 push、不打 tag、不建 Release。
 - `upstream` 机器人 commit 可能和本地提交抢线；遇到分叉先 rebase，保留用户已有改动。只有用户明确要求时才删除/重建 Release 或强推 tag。
 - 重发同名版本前，先确认远端 tag/Release 是否存在；GitHub 不允许同名 tag 重复建 Release，必要时先经用户确认再删旧 Release/tag。
 
 ## CI / PR
 
-- `.github/workflows/upstream.yml`：每 3 小时拉上游 raw，变化时更新 vendor/version、打 `vX.Y.Z-acN` tag。
+- `.github/workflows/upstream.yml`：每 3 小时拉上游 raw，变化时更新 vendor/version、构建校验、打 `v<上游 patch+1>` tag；冲突或 tag 已存在直接报错。
 - `.github/workflows/release.yml`：tag 触发，构建油猴 + 扩展 zip，静态校验，上传 artifact，创建 Release。释放资产固定文件名：`afterchat-autosync.user.js`、`afterchat-autosync-extension-<version>.zip`。
 - `.github/workflows/auto-pr.yml`：`feat/**`、`fix/**`、`chore/**`、`refactor/**`、`docs/**` 分支 push 后自动验收、建/刷新 draft PR、自动审查；失败时开 `bug` + `automation` issue。PR 需 `ready-for-review` 标签才转 ready；合并后删源分支。
 - 不要在 `main` 上直接堆未完成改动；独立任务用上述前缀分支。

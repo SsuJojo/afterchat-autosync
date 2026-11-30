@@ -1,4 +1,5 @@
 name: upstream
+# 自动跟随 AfterChat 上游：拉上游 → 发布版本 = 上游 patch + 1 → 构建校验 → 冲突报错。
 
 on:
   schedule:
@@ -25,27 +26,73 @@ jobs:
         with:
           python-version: "3.x"
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
       - name: Check upstream
         id: upstream
-        run: python tools/sync_upstream.py
+        run: python -X utf8 tools/sync_upstream.py
 
-      - name: Commit, tag and push
+      - name: Build and verify before commit
+        if: steps.upstream.outputs.changed == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="${{ steps.upstream.outputs.release }}"
+          SUFFIX="${VERSION##*-}"
+          python -X utf8 tools/patch_afterchat.py --version-tag "$SUFFIX"
+          python -X utf8 tools/build_extension.py --sync-version
+          python -X utf8 tools/verify_autosync.py --base .
+          node --check dist/afterchat-autosync.user.js
+          node --check tools/ac-sync.module.js
+          node --check extension/background.js
+          node --check extension/console.js
+          node --check extension/content-bridge.js
+          node --check extension/page-bridge.js
+          node tools/test_extension_bridge.mjs
+
+      - name: Commit, tag and push (fail on conflict)
         if: steps.upstream.outputs.changed == 'true'
         env:
           RELEASE: ${{ steps.upstream.outputs.release }}
+          UPSTREAM: ${{ steps.upstream.outputs.upstream }}
+        shell: bash
         run: |
+          set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          # Conflict check 1: remote advanced while we were building. Rebase;
+          # any conflict is a hard error instead of a silent skip.
+          git fetch origin "${GITHUB_REF_NAME}"
+          if ! git rebase "origin/${GITHUB_REF_NAME}"; then
+            echo "::error::Rebase conflict against origin/${GITHUB_REF_NAME}; aborting release."
+            git rebase --abort || true
+            exit 1
+          fi
+
+          # Conflict check 2: release tag must not already exist.
+          if git rev-parse -q --verify "refs/tags/v${RELEASE}" >/dev/null; then
+            echo "::error::Tag v${RELEASE} already exists; aborting release."
+            exit 1
+          fi
+          if git ls-remote --exit-code --tags origin "refs/tags/v${RELEASE}" >/dev/null 2>&1; then
+            echo "::error::Remote tag v${RELEASE} already exists; aborting release."
+            exit 1
+          fi
+
           git add vendor/afterchat.user.js version.json
           if git diff --cached --quiet; then
-            echo "No upstream changes staged."
+            echo "No upstream changes staged after rebase; nothing to release."
             exit 0
           fi
-          git commit -m "chore(upstream): follow AfterChat ${{ steps.upstream.outputs.upstream }}"
-          if git rev-parse -q --verify "refs/tags/v${RELEASE}" >/dev/null; then
-            echo "Tag v${RELEASE} already exists; skip release trigger."
-            exit 0
+          STAGED_RELEASE=$(python -X utf8 -c "import json; print(json.load(open('version.json', encoding='utf-8'))['release'])")
+          if [ "$STAGED_RELEASE" != "$RELEASE" ]; then
+            echo "::error::version.json release ($STAGED_RELEASE) changed after rebase; expected $RELEASE. Aborting."
+            exit 1
           fi
+          git commit -m "chore(upstream): follow AfterChat ${UPSTREAM}"
           git tag "v${RELEASE}"
           git push origin "HEAD:${GITHUB_REF_NAME}"
           git push origin "v${RELEASE}"

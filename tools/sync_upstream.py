@@ -23,7 +23,7 @@ VERSION_FILE = ROOT / "version.json"
 VENDOR_FILE = ROOT / "vendor" / "afterchat.user.js"
 USER_AGENT = "afterchat-autosync-ci/1.0"
 RE_VERSION_LINE = re.compile(r"^\s*//\s*@version\s+(\S+)\s*$", re.MULTILINE)
-RE_AC_SUFFIX = re.compile(r"-ac(\d+)$", re.IGNORECASE)
+RE_UPSTREAM_VERSION = re.compile(r"^v?(\d+)(?:\.(\d+))?(?:\.(\d+))?$")
 
 
 class SyncError(Exception):
@@ -66,13 +66,18 @@ def validate_upstream(text: str) -> str:
     return versions[0]
 
 
-def next_release(current_release: str, upstream_changed: bool) -> str:
-    if upstream_changed:
-        return f"{current_release.split('-ac')[0] if '-ac' in current_release else current_release}-ac1"
-    m = RE_AC_SUFFIX.search(current_release)
+def release_from_upstream(upstream: str) -> str:
+    """发布版本 = 上游版本 patch + 1（我们要比上游新一个版本号）。
+
+    1.25.1 -> 1.25.2；1.26.0 -> 1.26.1；1.25 -> 1.25.1。
+    """
+    m = RE_UPSTREAM_VERSION.fullmatch(upstream.strip())
     if not m:
-        return f"{current_release}-ac1"
-    return f"{current_release[:m.start()]}-ac{int(m.group(1)) + 1}"
+        raise SyncError(f"上游版本无法解析为数字版本：{upstream!r}")
+    major = int(m.group(1))
+    minor = int(m.group(2) or 0)
+    patch = int(m.group(3) or 0)
+    return f"{major}.{minor}.{patch + 1}"
 
 
 def write_outputs(changed: bool, upstream: str, release: str) -> None:
@@ -110,7 +115,7 @@ def main() -> int:
     if changed:
         VENDOR_FILE.parent.mkdir(parents=True, exist_ok=True)
         VENDOR_FILE.write_text(new_normalized, encoding="utf-8", newline="\n")
-        new_release = next_release(current_release, version_changed)
+        new_release = release_from_upstream(new_upstream)
         cfg["upstream"] = new_upstream
         cfg["release"] = new_release
         with VERSION_FILE.open("w", encoding="utf-8", newline="\n") as f:
