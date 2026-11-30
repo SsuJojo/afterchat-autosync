@@ -77,7 +77,7 @@ AfterChat 油猴脚本加了常驻同步模块：打开**任意 29 个已适配�
 
 ## CI / 自动更新
 
-- `version.json` 记录上游版本和本仓发布版本（如 `1.24.3-ac1`）；`vendor/afterchat.user.js` 是可复现构建的上游快照。
+- `version.json` 记录上游版本和本仓发布版本（如 `1.25.2`）；`vendor/afterchat.user.js` 是可复现构建的上游快照。
 - GitHub Actions：`upstream` 工作流每 3 小时拉取 AfterChat 上游 raw 快照比对；上游版本或内容有变化就更新 `vendor/` 快照、升发布版本、推 commit 并打 `v*` tag，由 `release` 工作流构建、校验并创建 Release。推 tag 或手动触发也能构建发版。
 - Release 里固定资产名 `afterchat-autosync.user.js`，因此 userscript 的 `@updateURL` / `@downloadURL` 可用 latest-release 稳定地址自动升级。
 - **扩展检查更新**：MV3 扩展每 6 小时查一次 GitHub Release，发现新版显示角标与控制台提醒；但手动加载的扩展不会被浏览器自动更新，仍需按 [INSTALL.md](INSTALL.md#更新扩展) 手动换文件。
