@@ -34,6 +34,8 @@
   const AC_SYNC_INDEX_NAME = '_sync_index.json';      // 每平台持久化索引：待办队列/已导出登记（崩溃可续传）
   const AC_SYNC_RAW_DIR = '_raw';                     // 原生 JSON 旁路目录（不进 deja）
   const AC_SYNC_INDEX_VERSION = 6;                    // v6: assetRepaired 记录老 manifest 附件补扫
+  const AC_SYNC_FULL_TURN_PAGE_LIMIT = 100;           // Gemini 详情 RPC 单次返回上限
+  const AC_SYNC_MAX_DETAIL_PAGES = 20;                // 超长会话详情翻页上限
   const AC_SYNC_429_BACKOFF = 30 * 60 * 1000;         // 命中限流后的平台静默期
   const AC_SYNC_IN_ROUND_RETRIES = 2;                 // 单条轮内限流重试次数
   const AC_SYNC_RETRY_BASE = 5 * 1000;                // 单条重试退避基数
@@ -150,6 +152,91 @@
       globalThis.fetch = acSyncWrapFetchWithErrors(originalFetch);
       try { return await adapter.getProjectConversations.call(this, projectId, onProgress); }
       finally { globalThis.fetch = originalFetch; }
+    };
+    return wrapped;
+  }
+
+  function acSyncDetailTurnCount(data) {
+    if (Array.isArray(data?.turns)) return data.turns.length;
+    if (Array.isArray(data?.[0])) return data[0].length;
+    if (Array.isArray(data?.messages)) return data.messages.length;
+    return 0;
+  }
+
+  function acSyncDetailTurns(data) {
+    if (Array.isArray(data?.turns)) return data.turns;
+    if (Array.isArray(data?.[0])) return data[0];
+    if (Array.isArray(data?.messages)) return data.messages;
+    return [];
+  }
+
+  function acSyncDetailCursor(data) {
+    const cursor = data?.[1];
+    return typeof cursor === 'string' && cursor ? cursor : null;
+  }
+
+  function acSyncGeminiTurnKey(turn) {
+    if (typeof turn?.[15] === 'string' && turn[15]) return turn[15];
+    const ids = [];
+    for (const part of [turn?.[1], turn?.[2], turn?.[3]]) {
+      for (const item of Array.isArray(part) ? part : []) {
+        if (Array.isArray(item) && typeof item[0] === 'string') ids.push(item[0]);
+      }
+    }
+    return ids.length ? ids.join('|') : JSON.stringify(turn?.[4] || null);
+  }
+
+  function acSyncWrapGeminiAdapter(adapter) {
+    if (!adapter || adapter.id !== 'gemini' || adapter.__acSyncGeminiWrapped) return adapter;
+    const wrapped = Object.create(adapter);
+    wrapped.__acSyncGeminiWrapped = true;
+    wrapped.getConversationDetails = async function (id) {
+      const details = await adapter.getConversationDetails.call(this, id);
+      const turns = acSyncDetailTurnCount(details);
+      if (turns < AC_SYNC_FULL_TURN_PAGE_LIMIT) return details;
+
+      const allTurns = acSyncDetailTurns(details).slice();
+      const seenTurns = new Set(allTurns.map(acSyncGeminiTurnKey));
+      let cursor = acSyncDetailCursor(details);
+      if (!cursor) {
+        const firstPage = await this._rpc(
+          'hNvQHb',
+          JSON.stringify(['c_' + id, AC_SYNC_FULL_TURN_PAGE_LIMIT, null, 1, [0], [4], null, 1]),
+          '/app/' + id
+        );
+        const firstBatch = acSyncDetailTurns(firstPage);
+        if (!firstBatch.length) return details;
+        for (const turn of firstBatch) {
+          const key = acSyncGeminiTurnKey(turn);
+          if (seenTurns.has(key)) continue;
+          seenTurns.add(key);
+          allTurns.push(turn);
+        }
+        cursor = acSyncDetailCursor(firstPage);
+      }
+      for (let page = 0; page < AC_SYNC_MAX_DETAIL_PAGES && cursor; page++) {
+        const proto = JSON.stringify(['c_' + id, AC_SYNC_FULL_TURN_PAGE_LIMIT, cursor, 1, [0], [4], null, 1]);
+        const data = await this._rpc('hNvQHb', proto, '/app/' + id);
+        const batch = acSyncDetailTurns(data);
+        if (!batch.length) break;
+        let added = 0;
+        for (const turn of batch) {
+          const key = acSyncGeminiTurnKey(turn);
+          if (seenTurns.has(key)) continue;
+          seenTurns.add(key);
+          allTurns.push(turn);
+          added++;
+        }
+        cursor = acSyncDetailCursor(data);
+        if (!cursor || added === 0 || batch.length < AC_SYNC_FULL_TURN_PAGE_LIMIT) break;
+        await sleep(CONFIG.API_PAGE_DELAY);
+      }
+      if (allTurns.length <= turns) return details;
+      const ts = allTurns[0]?.[4];
+      const updatedMs = Array.isArray(ts) && typeof ts[0] === 'number'
+        ? ts[0] * 1000 + Math.floor((ts[1] || 0) / 1e6)
+        : details?.updatedMs;
+      return { ...details, turns: allTurns, updatedMs, __acSyncFullTurnsComplete: !cursor };
     };
     return wrapped;
   }
@@ -575,6 +662,7 @@
       poison: {},
       rawBackfilled: {},
       assetRepaired: {},
+      fullTurnRepaired: {},
       backoffUntil: 0,
       recent429Count: 0,
       last429At: 0,
@@ -599,6 +687,7 @@
     if (raw.poison && typeof raw.poison === 'object') idx.poison = raw.poison;
     if (raw.rawBackfilled && typeof raw.rawBackfilled === 'object') idx.rawBackfilled = raw.rawBackfilled;
     if (raw.assetRepaired && typeof raw.assetRepaired === 'object') idx.assetRepaired = raw.assetRepaired;
+    if (raw.fullTurnRepaired && typeof raw.fullTurnRepaired === 'object') idx.fullTurnRepaired = raw.fullTurnRepaired;
     const n = Number(raw.backoffUntil); if (Number.isFinite(n)) idx.backoffUntil = n;
     const r = Number(raw.recent429Count); if (Number.isFinite(r)) idx.recent429Count = Math.max(0, Math.floor(r));
     const l = Number(raw.last429At); if (Number.isFinite(l)) idx.last429At = l;
@@ -735,6 +824,58 @@
     return written;
   }
 
+  async function acSyncRepairFullTurns(platformDir, index, adapter) {
+    if (adapter.id !== 'gemini') return 0;
+    const rawDir = await platformDir.getDirectoryHandle(AC_SYNC_RAW_DIR, { create: false }).catch(() => null);
+    if (!rawDir) return 0;
+    let repaired = 0;
+    for (const cid of Object.keys(index.exportedConversations || {})) {
+      const parsed = index.fullTurnRepaired[cid];
+      if (parsed && typeof parsed.turns === 'number') continue;
+      const filename = acSyncRawFilename(cid);
+      const rawText = await rawDir.getFileHandle(filename, { create: false })
+        .then((fh) => fh.getFile()?.text?.()).catch(() => null);
+      if (!rawText) continue;
+      let raw = null;
+      try { raw = JSON.parse(rawText); } catch (e) { continue; }
+      const turns = acSyncDetailTurnCount(raw);
+      if (turns < AC_SYNC_FULL_TURN_PAGE_LIMIT) {
+        index.fullTurnRepaired[cid] = { turns, at: Date.now() };
+        await acSyncWriteIndex(platformDir, index);
+        continue;
+      }
+      try {
+        const data = await adapter.getConversationDetails(cid);
+        const count = acSyncDetailTurnCount(data);
+        if (count > turns) {
+          await acSyncWriteRawJson(platformDir, cid, data);
+          const md = adapter.toMarkdown(data, getChatTitle(data, ''), cid);
+          const oldFilename = index.exportedFiles[cid];
+          const filenameMd = acSyncSanitizeFsName(
+            makeMarkdownZipFilename({ id: cid, title: getChatTitle(data, ''), t: index.exportedConversations[cid] }, 0, 1, new Set()),
+            180
+          );
+          await acSyncWriteFile(platformDir, filenameMd, md);
+          await acSyncRegisterExported(index, platformDir, cid, index.exportedConversations[cid], filenameMd);
+          if (oldFilename !== filenameMd) acSyncPushFilename(index, filenameMd);
+          repaired++;
+        }
+        if (count > turns || data?.__acSyncFullTurnsComplete === true) {
+          index.fullTurnRepaired[cid] = { turns: count, at: Date.now() };
+        }
+        await acSyncWriteIndex(platformDir, index);
+      } catch (err) {
+        const info = acSyncErrorInfo(err);
+        if (info.kind === 'rate-limit') {
+          index.backoffUntil = Date.now() + Math.min(info.retryAfterMs ?? AC_SYNC_429_BACKOFF, AC_SYNC_429_BACKOFF);
+          await acSyncWriteIndex(platformDir, index);
+          break;
+        }
+      }
+    }
+    return repaired;
+  }
+
   // Markdown 的 URL 是平台会话链接；只要能从链接里取出稳定 ID，就能对上索引键。
   function acSyncConversationIdFromUrl(url) {
     const s = String(url || '');
@@ -843,6 +984,7 @@
     await acSyncUpgradeExportedFiles(platformDir, index);
     if (Number(index.backoffUntil) <= Date.now()) await acSyncBackfillRaw(platformDir, index, adapter);
     if (Number(index.backoffUntil) <= Date.now()) await acSyncRepairAssetsFromRaw(platformDir, index, adapter);
+    if (Number(index.backoffUntil) <= Date.now()) await acSyncRepairFullTurns(platformDir, index, adapter);
 
     // 平台限流静默期未到：本轮整轮跳过（队列保留，到期自动续）
     if (Number(index.backoffUntil) > Date.now()) {
@@ -1112,7 +1254,7 @@
   function acSyncCurrentAdapter() {
     // 只同步“当前页面可识别且在开关名单内”的平台；其余平台到各自站点自然生效
     const adapter = PLATFORM_ADAPTERS.find((p) => AC_SYNC_PLATFORMS.includes(p.id) && typeof p.detect === 'function' && p.detect()) || null;
-    return acSyncWrapOpenAiAdapter(adapter);
+    return acSyncWrapGeminiAdapter(acSyncWrapOpenAiAdapter(adapter));
   }
 
   function acSyncNextDelay() {

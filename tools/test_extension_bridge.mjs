@@ -199,6 +199,7 @@ globalThis.__AC_TEST__ = {
   acSyncErrorInfo,
   acSyncParseRetryAfterMs,
   acSyncWrapOpenAiAdapter,
+  acSyncWrapGeminiAdapter,
   acSyncWriteBytes,
   acSyncMaterializeAssets,
   acAssets: globalThis.window.__AC_ASSETS__,
@@ -261,6 +262,55 @@ try {
   };
   const wrappedAdapter = test.acSyncWrapOpenAiAdapter(baseAdapter);
   assert.equal(wrappedAdapter.__acSyncWrapped, true);
+  const makeGeminiTurns = (prefix, start, count) => Array.from({ length: count }, (_, index) => [
+    [],
+    [[`${prefix}-user-${start + index}`]],
+    [],
+    [],
+    [start + index, 0],
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    `${prefix}-turn-${start + index}`,
+  ]);
+  const geminiPages = [
+    { turns: makeGeminiTurns('new', 100, 100), cursor: 'cursor-2' },
+    { turns: makeGeminiTurns('old', 0, 100), cursor: null },
+  ];
+  const geminiCalls = [];
+  const geminiAdapter = {
+    id: 'gemini',
+    async getConversationDetails() {
+      return { turns: geminiPages[0].turns, title: 'long chat', updatedMs: 100000 };
+    },
+    async _rpc(_rpcId, proto) {
+      const args = JSON.parse(proto);
+      geminiCalls.push(args);
+      assert.equal(args[1], 100);
+      assert.equal(args.slice(4).join('|'), '1|[0]|[4]|null|1');
+      if (!args[2]) return [geminiPages[0].turns, geminiPages[0].cursor, null, []];
+      const page = geminiPages.find((item) => item.cursor === args[2]);
+      assert.ok(page, 'unknown cursor');
+      return [page.turns, page.cursor, null, []];
+    },
+  };
+  const wrappedGemini = test.acSyncWrapGeminiAdapter(geminiAdapter);
+  const fullDetails = await wrappedGemini.getConversationDetails('gemini-long');
+  assert.equal(fullDetails.turns.length, 200);
+  assert.equal(fullDetails.turns[0][15], 'new-turn-100');
+  assert.equal(fullDetails.turns.at(-1)[15], 'old-turn-99');
+  assert.equal(fullDetails.__acSyncFullTurnsComplete, true);
+  assert.equal(geminiCalls.length, 2);
+  assert.equal(geminiCalls[0][2], null);
+  assert.equal(geminiCalls[1][2], 'cursor-2');
+  assert.equal(geminiCalls.every((args) => !Array.isArray(args[8])), true);
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async (resource) => {
     const url = new URL(String(resource), 'https://chatgpt.com');

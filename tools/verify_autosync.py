@@ -115,6 +115,13 @@ if mod:
     check("module: archived scan field", "lastArchivedScanAt" in mod)
     check("module: project scan field", "lastProjectScanAt" in mod and "project:" in mod)
     check("module: upstream-safe adapter wrapping", "acSyncWrapOpenAiAdapter" in mod)
+    check("module: Gemini full-turn cursor paging",
+          "acSyncWrapGeminiAdapter" in mod
+          and "hNvQHb" in mod
+          and "acSyncDetailCursor" in mod
+          and "fullTurnRepaired" in mod
+          and "acSyncRepairFullTurns" in mod
+          and "allTurns.length]" not in mod)
     check(
         "module: filesystem-safe filenames",
         "acSyncSanitizeFsName" in mod
